@@ -48,7 +48,7 @@ class MongoConnector:
             update (dict): Valores a modificar en la colección. Se entregan como un diccionario. Ej: {'color': 'azul', 'edad': 27}
 
         """
-        if not collection:
+        if collection is None:
             collection = self.coll
         try:
             collection.update_one(doc_filter, {"$set": update})
@@ -60,6 +60,6 @@ class MongoConnector:
             return False
 
     def get_last_document(self, doc_filter: dict, collection: collection = None):
-        if not collection:
+        if collection is None:
             collection = self.coll
         return collection.find_one(doc_filter, sort=[("_id", DESCENDING)])
