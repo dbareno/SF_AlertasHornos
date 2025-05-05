@@ -28,6 +28,7 @@ class AuditorEsfuerzos:
                         KeyModel IN ('SALH', 'RECORTE', 'PULOFF', 'PULMAN', 'MODULAC', '09IOX_S', 'CORTEPC', 'PREENSA')
                         AND AbrvPieza in ('PBS','WS')
                         AND Vehiculo <> 'BMW X5 4D UTILITY'
+                        AND TIPO_NOTIFI <> 'RECHAZO'
                 """
         self.query_caja = """
                           SELECT DISTINCT 
