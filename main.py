@@ -24,6 +24,10 @@ def main(opcion):
         for horno in hornos:
             alerta_perdida_datos = AuditorPerdidaDatos(horno)
             alerta_perdida_datos.ejecutar()
+    
+    elif opcion == 'ACTUALIZAR':
+        actualizador = ActualizadorAlertas()
+        actualizador.ejecutar()
 
 
 if __name__ == "__main__":
