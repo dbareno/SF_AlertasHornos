@@ -16,13 +16,14 @@ Esta clase tiene como objetivo analizar todas las bases de datos relacionadas co
 cada hora, para retornarlo como alerta mediante correo, mensaje, en mongo y sql para gestión en powerBI con powerAPP
 """
 
+
 class AuditorPerdidaDatos:
 
     def __init__(self, horno):
-        #calcula el tiempo de inicio como la hora cerrada anterior
+        # calcula el tiempo de inicio como la hora cerrada anterior
         now = datetime.now().replace(minute=0, second=0, microsecond=0)
         self.start_time = now - timedelta(hours=1)
-        self.end_time = now #calcula el tiempo de fin como la hora cerrada actual
+        self.end_time = now  # calcula el tiempo de fin como la hora cerrada actual
 
         self.horno = horno
 
@@ -244,14 +245,16 @@ class AuditorPerdidaDatos:
         else:
             print(f"Horno: ({horno}) no encontrado")
 
-        self.resultados = []  #inicializar la lista para registrar los resultados de auditoría
+        self.resultados = (
+            []
+        )  # inicializar la lista para registrar los resultados de auditoría
 
     def alerta_individual(self):
 
-        #consultar los datos desde la base de datos usando el query definido
+        # consultar los datos desde la base de datos usando el query definido
         df_tiempos = SqlUtilities.get_database_mtto(self.query)
 
-        #verificar si no se obtuvieron datos en todas las tablas para el intérvalo definido
+        # verificar si no se obtuvieron datos en todas las tablas para el intérvalo definido
         if df_tiempos.empty:
             self.resultados.append(
                 {
@@ -263,10 +266,14 @@ class AuditorPerdidaDatos:
                 }
             )
 
-        #agrupar los registros por tabla
+        # agrupar los registros por tabla
         for tabla, grupo in df_tiempos.groupby("tabla"):
-            grupo_ordenado = grupo.sort_values("TIEMPO") #ordenar los registros por la columna de tiempo
-            grupo_ordenado["diff"] = grupo_ordenado["TIEMPO"].diff() #calcular la diferencia de tiempo entre registros consecutivos
+            grupo_ordenado = grupo.sort_values(
+                "TIEMPO"
+            )  # ordenar los registros por la columna de tiempo
+            grupo_ordenado["diff"] = grupo_ordenado[
+                "TIEMPO"
+            ].diff()  # calcular la diferencia de tiempo entre registros consecutivos
 
             # Caso 1: Pérdidas al inicio del intérvalo
             primer_timestamp = grupo_ordenado["TIEMPO"].iloc[0]
@@ -308,26 +315,26 @@ class AuditorPerdidaDatos:
                 )
 
         self.df_resultados = pd.DataFrame(self.resultados)
-    
+
     def generar_alerta_agrupada_mongo(self):
         if not self.df_resultados.empty:
             self_mongo = MongoConnector()
             coleccion_alerta = self_mongo.db["AlertasSalidaHornos"]
-            
+
             if self.df_resultados.empty:
                 return None
-            
-            #identifica zonas únicas con pérdidas
+
+            # identifica zonas únicas con pérdidas
             zonas_afectadas = self.df_resultados["tabla"].dropna().unique().tolist()
             zonas_string = ", ".join(sorted(zonas_afectadas))
-            
 
-            #suma la duración total de pérdida en minutos
-            duracion_total = self.df_resultados["duracion"].dt.total_seconds().sum() / 60
+            # suma la duración total de pérdida en minutos
+            duracion_total = (
+                self.df_resultados["duracion"].dt.total_seconds().sum() / 60
+            )
             duracion_total_min = round(duracion_total, 1)
-            
 
-            #construye el documento de alerta
+            # construye el documento de alerta
             dict_alerta_perdida_datos = {
                 "Sector": f"{self.horno}",
                 "Variable": "Temperatura",
@@ -336,13 +343,12 @@ class AuditorPerdidaDatos:
                 "Estado": "Activa",
                 "Atendida": False,
                 "FechaCreacion": datetime.now(),
-                "FechaCierre": None,
-                "Horno": self.horno
+                "FechaCierre": None
             }
 
             self_mongo.insert_single_document(
-                    dict_alerta_perdida_datos, coleccion_alerta
-                )
+                dict_alerta_perdida_datos, coleccion_alerta
+            )
 
             last_mongo_id = self.obtener_id_mongo_alerta()
 
@@ -360,8 +366,8 @@ class AuditorPerdidaDatos:
                                             NULL,
                                             '{last_mongo_id}')
                                     """
-            #SqlUtilities.insert_database_sf(query_insert_alerta)
-    
+            # SqlUtilities.insert_database_sf(query_insert_alerta)
+
     def obtener_id_mongo_alerta(self):
 
         self_mongo = MongoConnector()
@@ -373,7 +379,6 @@ class AuditorPerdidaDatos:
             id_alerta = ultimo_id["_id"]
 
         return id_alerta
-    
 
     def enviar_email(self):
         if not self.df_resultados.empty:
@@ -384,6 +389,7 @@ class AuditorPerdidaDatos:
                 "dbareno@agpglass.com",
                 "jcmartinez@agpglass.com",
                 "iguerra@agpglass.com",
+                "lcantillo@agpglass.com"
             ]
             SendEmail.mail_supervisor(
                 self.df_resultados, head, subject, description, emails
