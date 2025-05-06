@@ -78,10 +78,10 @@ class AuditorTemperaturaCurvado:
         diferencia = self.temp_setpoint - self.temp_control
 
         # Determinar si hay una alerta
-        if diferencia > 10:
+        if diferencia < -15:
             self.alerta = True
             self.anomalia = "Exceso de temperatura"
-        elif diferencia < -10:
+        elif diferencia > 15:
             self.alerta = True
             self.anomalia = "Temperatura insuficiente"
         else:
@@ -164,8 +164,9 @@ class AuditorTemperaturaCurvado:
         if self.alerta == True:
             head = f"Alerta Temperatura Curvado {self.horno}"
             subject = f"SmartFactory Alerta Temperatura Curvado {self.horno}"
-            description = f"Se encontró un/a {self.anomalia} en el {self.horno}:"
-            emails = ["dbareno@agpglass.com"]  # Lista de destinatarios
+            description = f"Se encontró un/una {self.anomalia} en el {self.horno}:"
+            emails = ["dbareno@agpglass.com",
+                      "jcmartinez@agpglass.com"]  # Lista de destinatarios
 
             #Envia correo con tabla de datos
             SendEmail.mail_supervisor(self.df_email, head, subject, description, emails)
