@@ -20,7 +20,8 @@ log_manager = LogManager()  # Instancia de LogManager para registrar errores
 class ActualizadorAlertas:
 
     def __init__(self):
-        atendidas = []    
+        self.df_atendidas = None  # DataFrame que se llenará con las alertas activas atendidas
+        self.id_atendidas = []    # Lista de IDs atendidos que se usarán para eliminar o actualizar   
 
     def alertas_activas(self):    
         query_activas = """
@@ -30,14 +31,14 @@ class ActualizadorAlertas:
                         """
         self.df_atendidas = SqlUtilities.get_database_sf(query_activas)
         self.id_atendidas = self.df_atendidas["ID"].tolist()
-        print(self.id_atendidas)
         
-    def eliminar_atentidas(self):        
+    def eliminar_atentidas(self):    
+        id_list_str = ','.join(str(id) for id in self.id_atendidas)    
         query_delete = f"""
                         DELETE FROM SF_AlertasProcesos_Activas
-                        WHERE ID IN ({self.id_atendidas})
+                        WHERE ID IN ({id_list_str})
                         """
-
+        print(query_delete)
         #SqlUtilities.insert_database_sf(query_delete)        
     
     
