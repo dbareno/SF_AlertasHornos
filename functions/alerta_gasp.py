@@ -4,6 +4,7 @@ from functions.send_email import SendEmail
 from functions.mongo_connector import MongoConnector
 from datetime import datetime
 import warnings
+import sys
 
 
 # Se suprime cualquier advertencia en la ejecución del código
@@ -83,7 +84,7 @@ class AuditorEsfuerzos:
             df_sin_base["ZFER"].isin(zfer_con_caja_str)
         ]
 
-        return self.df_sin_base_con_caja
+        return self.df_sin_base_con_caja            
 
     def comparar_zfer_medidos(self):
         df_medidos_gasp = SqlUtilities.get_database_sf(self.query_gasp_medidos)
@@ -139,7 +140,7 @@ class AuditorEsfuerzos:
                                                 NULL,
                                                 '{last_mongo_id}')
                                         """
-                SqlUtilities.insert_database_sf(query_insert_alerta)
+                #SqlUtilities.insert_database_sf(query_insert_alerta)
 
     def obtener_id_mongo_alerta(self):
 
@@ -164,6 +165,7 @@ class AuditorEsfuerzos:
                 "sbarreto@agpglass.com",
                 "krobles@agpglass.com",
                 "iguerra@agpglass.com",
+                "lcantillo@agpglass.com"
             ]
             SendEmail.mail_supervisor(
                 self.df_sin_base_con_caja, head, subject, description, emails
