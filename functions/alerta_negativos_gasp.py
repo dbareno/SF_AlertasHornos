@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 import warnings
 from datetime import datetime
-#import pywhatkit
+import pywhatkit
  
 # Desactivar advertencias
 warnings.filterwarnings("ignore")
@@ -38,7 +38,6 @@ class AuditorValoresEsfuerzos():
         ]
 
 
-        # Modifica la función de enviar mensaje para aceptar múltiples números
     def enviar_mensaje(self, numeros: list, mensaje: str):
         for numero in numeros:
             try:
