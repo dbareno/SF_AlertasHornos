@@ -26,7 +26,7 @@ class AuditorPruebasAgua:
                     WHERE 
                         KeyModel IN ('SALH', 'RECORTE', 'PULMAN', 'PREENSA')
                         AND AbrvPieza in ('PBS','WS')
-                        AND (Vehiculo LIKE '%SUBURBAN%' OR Vehiculo LIKE '%LAND CRUISER%')
+                        AND Vehiculo LIKE '%LAND CRUISER%'
                 """
 
         self.query_h2o_medidos = """
@@ -91,7 +91,7 @@ class AuditorPruebasAgua:
                                                 NULL,
                                                 '{last_mongo_id}')
                                         """
-                SqlUtilities.insert_database_sf(query_insert_alerta)
+                #SqlUtilities.insert_database_sf(query_insert_alerta)
 
     def obtener_id_mongo_alerta(self):
 
@@ -109,8 +109,12 @@ class AuditorPruebasAgua:
         if not self.df_requeridos_h2o.empty:
             head = "Alerta H2O - AGP sGlass"
             subject = "SmartFactory H2O ALERTA"
-            description = "Se encontraron los siguientes parabrisas de Toyota Land Cruiser y Chevrolet Suburban que no tienen medición reportada en la powerapp de pruebas de agua - H2O:"
-            emails = ["dbareno@agpglass.com", "jcmartinez@agpglass.com"]
+            description = "Se encontraron los siguientes parabrisas de Toyota Land Cruiser que no tienen medición reportada en la powerapp de pruebas de agua - H2O:"
+            emails = [
+                "dbareno@agpglass.com",
+                "jcmartinez@agpglass.com",
+                "lcantillo@agpglass.com"
+            ]
             SendEmail.mail_supervisor(
                 self.df_requeridos_h2o, head, subject, description, emails
             )
