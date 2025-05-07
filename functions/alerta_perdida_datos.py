@@ -366,7 +366,7 @@ class AuditorPerdidaDatos:
                                             NULL,
                                             '{last_mongo_id}')
                                     """
-            # SqlUtilities.insert_database_sf(query_insert_alerta)
+            #SqlUtilities.insert_database_sf(query_insert_alerta)
 
     def obtener_id_mongo_alerta(self):
 
