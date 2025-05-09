@@ -2,6 +2,7 @@ from functions.sql_utilities import SqlUtilities
 from functions.log_manager import LogManager
 from functions.send_email import SendEmail
 from functions.mongo_connector import MongoConnector
+from functions.alerta_whatsapp import BotWhatsapp
 from datetime import datetime, timedelta
 import pandas as pd
 import warnings
@@ -248,6 +249,7 @@ class AuditorPerdidaDatos:
         self.resultados = (
             []
         )  # inicializar la lista para registrar los resultados de auditoría
+        
 
     def alerta_individual(self):
 
@@ -366,7 +368,9 @@ class AuditorPerdidaDatos:
                                             NULL,
                                             '{last_mongo_id}')
                                     """
-            #SqlUtilities.insert_database_sf(query_insert_alerta)
+            SqlUtilities.insert_database_sf(query_insert_alerta)
+        else:
+            print(f"Sin perdida de datos en {self.horno}")
 
     def obtener_id_mongo_alerta(self):
 
@@ -394,8 +398,28 @@ class AuditorPerdidaDatos:
             SendEmail.mail_supervisor(
                 self.df_resultados, head, subject, description, emails
             )
+    
+    def enviar_whatsapp(self):
+        if self.df_resultados.empty:
+            return
+
+        header = (
+            f"Se encontraron las siguientes pérdidas de datos en el horno {self.horno} "
+            f"durante la última hora:\n\n"
+        )
+        lines = []
+        for i, row in enumerate(self.df_resultados.itertuples(), start=1):
+            tabla = row.tabla
+            dur_min = round(row.duracion.total_seconds() / 60, 1)
+            lines.append(f"{i}) {tabla} - {dur_min} min")
+
+        mensaje = header + "\n".join(lines)
+
+        bot = BotWhatsapp()
+        bot.enviar_mensaje(mensaje)
 
     def ejecutar(self):
         self.alerta_individual()
-        self.enviar_email()
-        self.generar_alerta_agrupada_mongo()
+        #self.enviar_email()
+        #self.generar_alerta_agrupada_mongo()
+        self.enviar_whatsapp()

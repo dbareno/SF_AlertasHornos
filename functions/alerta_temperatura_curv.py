@@ -2,6 +2,7 @@ from functions.sql_utilities import SqlUtilities
 from functions.log_manager import LogManager
 from functions.send_email import SendEmail
 from functions.mongo_connector import MongoConnector
+from functions.alerta_whatsapp import BotWhatsapp
 from datetime import datetime
 import pandas as pd
 import warnings
@@ -28,13 +29,13 @@ class AuditorTemperaturaCurvado:
         if horno == "H1":
             horno_set = "H1_Temp_setpoint_Curvado"
             horno_control = "H1_Temp_control_Curvado"
-            self.horno = "Horno 1"
+            self.horno = "H1"
             divisor = 10
 
         elif horno == "H2":
             horno_set = "Hornos_2_Curvado_TemperaturaSetpoint"
             horno_control = "Hornos_2_Curvado_TemperaturaControl"
-            self.horno = "Horno 2"
+            self.horno = "H2"
             divisor = 1
 
         # Consulta SQL para obtener el último setpoint
@@ -58,7 +59,7 @@ class AuditorTemperaturaCurvado:
                                 ORDER BY 
                                     TIEMPO DESC
                             """
-
+        
     def comparar_temperaturas(self):
         """
         Compara el último valor de setpoint con el valor real.
@@ -129,7 +130,7 @@ class AuditorTemperaturaCurvado:
             query_insert_alerta = f"""INSERT INTO SF_AlertasProceso_Activas
                                             (Sector, Variable, Anomalia, Descripcion, Estado, Atendida, FechaCreacion, FechaCierre, MongoID)
                                         VALUES
-                                            ('Salida Hornos',
+                                            ('{self.horno}',
                                             'Temperatura',
                                             '{self.anomalia}',
                                             'La temperatura superó los {self.temp_setpoint}, debería estar entre {self.temp_setpoint - 10}°C y los {self.temp_setpoint + 10}°C',
@@ -140,7 +141,7 @@ class AuditorTemperaturaCurvado:
                                             '{last_mongo_id}')
                                     """
 
-            #SqlUtilities.insert_database_sf(query_insert_alerta)
+            SqlUtilities.insert_database_sf(query_insert_alerta)
 
     def obtener_id_mongo_alerta(self):
         """
@@ -170,6 +171,20 @@ class AuditorTemperaturaCurvado:
 
             #Envia correo con tabla de datos
             SendEmail.mail_supervisor(self.df_email, head, subject, description, emails)
+        
+    def enviar_whatsapp(self):
+        if not self.alerta:
+            return
+
+        # Cabecera y detalle
+        header = (
+            f"⚠️ ALERTA Temperatura Curvado {self.horno} - {self.anomalia}\n"
+            f"Setpoint: {self.temp_setpoint}°C  Real: {self.temp_control}°C\n\n"
+        )
+        mensaje = header
+
+        bot = BotWhatsapp()
+        bot.enviar_mensaje(mensaje)
 
     def ejecutar(self):
         """
@@ -177,5 +192,6 @@ class AuditorTemperaturaCurvado:
         compara temperaturas, registra en BD y envía notificación si es necesario.
         """
         self.comparar_temperaturas()
-        self.cargar_bd()
-        self.enviar_email()
+        #self.cargar_bd()
+        #self.enviar_email()
+        self.enviar_whatsapp()

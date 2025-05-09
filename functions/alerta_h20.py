@@ -2,6 +2,7 @@ from functions.sql_utilities import SqlUtilities
 from functions.log_manager import LogManager
 from functions.send_email import SendEmail
 from functions.mongo_connector import MongoConnector
+from functions.alerta_whatsapp import BotWhatsapp
 from datetime import datetime
 import warnings
 
@@ -91,7 +92,7 @@ class AuditorPruebasAgua:
                                                 NULL,
                                                 '{last_mongo_id}')
                                         """
-                #SqlUtilities.insert_database_sf(query_insert_alerta)
+                SqlUtilities.insert_database_sf(query_insert_alerta)
 
     def obtener_id_mongo_alerta(self):
 
@@ -118,8 +119,28 @@ class AuditorPruebasAgua:
             SendEmail.mail_supervisor(
                 self.df_requeridos_h2o, head, subject, description, emails
             )
+    
+    def enviar_whatsapp(self):
+        # Solo si hay filas pendientes
+        if self.df_requeridos_h2o.empty:
+            return
+
+        header = "⚠️ ALERTA H2O: Parabrisas sin registro de agua\n\n"
+        lines = []
+        # Asume que df_requeridos_h2o ya tiene columnas Orden, KeyModel y Vehiculo
+        for _, row in self.df_requeridos_h2o.iterrows():
+            lines.append(
+                f"Orden: {row['Orden']} - KeyModel: {row['KeyModel']} - Veh: {row['Vehiculo']}"
+            )
+
+        mensaje = header + "\n".join(lines)
+
+        bot = BotWhatsapp()
+        bot.enviar_mensaje(mensaje)
+
 
     def ejecutar(self):
         self.comparar_zfer_medidos()
-        self.enviar_email()
-        self.cargar_bd()
+        #self.enviar_email()
+        self.enviar_whatsapp()
+        #self.cargar_bd()
