@@ -20,6 +20,7 @@ def main(opcion):
         alerta_valores_negativos.ejecutar()
     
     elif opcion == 'PERDIDAS':
+        print("Iniciando auditoría PERDIDAS")
         hornos = ['H1','H2', "H10", "S1", "S2", "S3"]
         for horno in hornos:
             alerta_perdida_datos = AuditorPerdidaDatos(horno)
@@ -28,7 +29,6 @@ def main(opcion):
     elif opcion == 'ACTUALIZAR':
         actualizador = ActualizadorAlertas()
         actualizador.ejecutar()
-
 
 if __name__ == "__main__":
     opcion = sys.argv[1]
