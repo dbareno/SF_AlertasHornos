@@ -2,6 +2,7 @@ from functions.sql_utilities import SqlUtilities
 from functions.log_manager import LogManager
 from functions.send_email import SendEmail
 from functions.mongo_connector import MongoConnector
+from functions.alerta_whatsapp import BotWhatsapp
 from datetime import datetime
 import warnings
 import sys
@@ -48,7 +49,7 @@ class AuditorEsfuerzos:
                                 WHERE 
                                     [Date] >= DATEADD(DAY, -2, CAST(GETDATE() AS DATE))
                                 """
-
+        
     def comparar_ZFER_sin_base(self):
         # 1. Consulta de calendario SALH
         df_salh = SqlUtilities.get_database_cal(self.query_cal)
@@ -140,7 +141,9 @@ class AuditorEsfuerzos:
                                                 NULL,
                                                 '{last_mongo_id}')
                                         """
-                #SqlUtilities.insert_database_sf(query_insert_alerta)
+                SqlUtilities.insert_database_sf(query_insert_alerta)
+        else:
+            print("No hay parabrisas con caja sin base sin medición")
 
     def obtener_id_mongo_alerta(self):
 
@@ -170,9 +173,27 @@ class AuditorEsfuerzos:
             SendEmail.mail_supervisor(
                 self.df_sin_base_con_caja, head, subject, description, emails
             )
+        
+    def enviar_whatsapp(self):
+        if self.df_sin_base_con_caja.empty:
+            return
+
+        header = "⚠️ ALERTA GASP: Parabrisas sin medicion\n\n"
+        lines = []
+        for _, row in self.df_sin_base_con_caja.iterrows():
+            lines.append(
+                f"Orden: {row['Orden']} - KeyModel: {row['KeyModel']} - Veh: {row['Vehiculo']}"
+            )
+
+        mensaje = header + "\n".join(lines)
+
+        bot = BotWhatsapp()
+        bot.enviar_mensaje(mensaje)
+
 
     def ejecutar(self):
         self.comparar_ZFER_sin_base()
         self.comparar_zfer_medidos()
-        self.enviar_email()
-        self.cargar_bd()
+        #self.enviar_email()
+        #self.cargar_bd()
+        self.enviar_whatsapp()
