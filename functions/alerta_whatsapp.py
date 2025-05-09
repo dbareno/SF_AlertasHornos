@@ -40,7 +40,7 @@ class BotWhatsapp:
                 self.group_id,
                 "",  # texto temporal que luego será reemplazado
                 wait_time=self.wait_time,
-                tab_close=False  # mantener abierta la pestaña
+                tab_close=False 
             )
 
             # Espera a que cargue WhatsApp Web y el chat esté activo
@@ -56,5 +56,11 @@ class BotWhatsapp:
             pyautogui.press("enter")      # Envía el mensaje
 
             print("Mensaje enviado correctamente.")
+            
+            if self.tab_close:
+                time.sleep(1)
+                pyautogui.hotkey("ctrl", "w")
+                print("🗂️ Pestaña cerrada.")
+
         except Exception as e:
             print(f"Error al enviar mensaje al grupo {self.group_id}: {e}")
