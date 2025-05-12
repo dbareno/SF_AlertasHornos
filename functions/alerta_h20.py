@@ -141,6 +141,199 @@ class AuditorPruebasAgua:
 
     def ejecutar(self):
         self.comparar_zfer_medidos()
-        #self.enviar_email()
+        self.enviar_email()
         self.enviar_whatsapp()
         #self.cargar_bd()
+
+
+
+class AuditorPruebasAguaBlindado():
+
+    def __init__(self):
+
+        self.query_tcal_blindado= """
+                                SELECT Orden, ZFER, KeyModel, Vehiculo, CodTipoPieza
+                                FROM TCAL_CALENDARIO_COLOMBIA_DIRECT
+                                WHERE 
+                                    ((CodTipoPieza = 9 AND Vehiculo IN (
+                                        'ACURA',
+                                        'AUDI Q5 4D UTILITY',
+                                        'AUDI Q5 4D UTILITY 2016',
+                                        'BMW X7 UTILITY 2015',
+                                        'BMW X5 UTILITY',
+                                        'BMW X5 UTILITY 2014',
+                                        'BMW X5 4D UTILITY 2000',
+                                        'BUICK 4D U 18',
+                                        'CADILLAC DEVILLE 4D S 2000',
+                                        'CHEVROLET TRAIL BLAZER 4D UTILITY 2013',
+                                        'DODGE RAM 2500 2016',
+                                        'DODGE RAM 1500 4D PICK UP 2011',
+                                        'FORD EDGE 4D UTILITY 2017',
+                                        'FORD F-250 4D UTILITY 2016',
+                                        'FORD F-250 4D UTILITY 2013',
+                                        'FORD RANGER 4D PICK UP 2019',
+                                        'HYUNDAI CRETA 4D UTILITY',
+                                        'HONDA ODYSSEY MINIVAN 2018',
+                                        'HONDA PILOT 4D UTILITY 2016',
+                                        'INFINITI JX-35 4D 2013',
+                                        'INFINITI QX-80 2010',
+                                        'INFINITI QX-56 2012',
+                                        'INFINITI QX56 2011',
+                                        'KIA SPORTAGE 4D 2017',
+                                        'LEXUS LX 570 4D UTILITY 2016',
+                                        'MAN LIONS COACH APPRICH ARMOURED',
+                                        'MAZDA CX-5 4D 2018',
+                                        'MERCEDES BENZ ACTROS 2D TRUCK 2007',
+                                        'MERCEDES BENZ ATEGO HEAVY T 2017',
+                                        'MERCEDES BENZ GL (GLK)',
+                                        'MERCEDES BENZ GLS X 167 4D UTILITY 2020',
+                                        'MERCEDES BENZ GLA 4D UTILITY 2016',
+                                        'MERCEDES BENZ MBEZ GLE 450 4D UTILITY 2017',
+                                        'MERCEDES BENZ GLA HATCHBACK 2014',
+                                        'NISSAN PATHFINDER ARMADA 4D 2019',
+                                        'NISSAN PATROL 4D UTILITY 2018',
+                                        'PORSCHE CAYENNE 4D COUPE 2020',
+                                        'TESLA MODEL 4D SEDAN 2020',
+                                        'TESLA MODEL X 4D UTILITY',
+                                        'TESLA MODEL X 4D SEDAN 2017',
+                                        'TESLA MODEL 3 4D SEDAN 2019',
+                                        'TOYOTA CAMRY XV70 4D SEDAN',
+                                        'TOYOTA CAMRY 4D SEDAN 2017',
+                                        'TOYOTA C-HR 4D HATCHBACK 2020',
+                                        'TOYOTA COROLLA 4D SEDAN 2020',
+                                        'TOYOTA FORTUNER 4D UTILITY 2007',
+                                        'TOYOTA HIGHLANDER 4D UTILITY',
+                                        'TOYOTA RAV4 4D UTILITY 2019'
+                                    ))
+                                    OR
+                                    (CodTipoPieza = 0 AND Vehiculo = 'TOYOTA LAND CRUISER 4D UTILITY 2022 (PIEZA CON DETAJE)')
+                                    OR
+                                    (CodTipoPieza = 3 AND Vehiculo IN (
+                                        'TOYOTA CAMRY XV70 4D SEDAN',
+                                        'TOYOTA CAMRY 4D SEDAN 2017',
+                                        'TOYOTA C-HR 4D HATCHBACK 2020',
+                                        'TOYOTA COROLLA 4D SEDAN 2020',
+                                        'TOYOTA FORTUNER 4D UTILITY 2007',
+                                        'TOYOTA HIGHLANDER 4D UTILITY',
+                                        'TOYOTA RAV4 4D UTILITY 2019'
+                                    )))
+                                    AND KeyModel IN ('PULMAN','PULOFF','RECORTE','PREENSA', 'CORTEPC', '09IOX_S')
+                                """
+        
+        self.query_h2o_medidos = """
+                                SELECT 
+                                    Orden 
+                                FROM 
+                                    SF_Pruebas_Agua
+                                WHERE 
+                                    [Date] >= DATEADD(DAY, -2, CAST(GETDATE() AS DATE))
+                                """
+
+
+    def comparar_zfer_medidos(self):
+        self.df_requeridos_h2o = SqlUtilities.get_database_cal(self.query_tcal_blindado)
+        df_medidos_h2o = SqlUtilities.get_database_sf(self.query_h2o_medidos)
+        df_medidos_h2o["Orden"] = df_medidos_h2o["Orden"].astype(str)
+        self.df_requeridos_h2o["Orden"] = self.df_requeridos_h2o["Orden"].astype(str)
+
+        # Lista de órdenes ya medidas
+        ordenes_medidas = df_medidos_h2o["Orden"].dropna().tolist()
+
+        # Filtra: conserva solo órdenes que NO estén medidas
+        self.df_requeridos_h2o = self.df_requeridos_h2o[
+            ~self.df_requeridos_h2o["Orden"].isin(ordenes_medidas)
+        ]
+
+        return self.df_requeridos_h2o
+
+    def cargar_bd(self):
+        if not self.df_requeridos_h2o.empty:
+            self_mongo = MongoConnector()
+            coleccion_alerta = self_mongo.db["AlertasSalidaHornos"]
+
+            for _, row in self.df_requeridos_h2o.iterrows():
+                orden_idx = row["Orden"]
+                dict_alerta_esfuerzos = {
+                    "Sector": "Salida Hornos",
+                    "Variable": "Gap entre vidrios",
+                    "Anomalia": "Sin medición",
+                    "Descripcion": f"Orden {orden_idx} sin registro de prueba de agua",
+                    "Estado": "Activa",
+                    "Atendida": False,
+                    "FechaCreacion": datetime.now(),
+                    "FechaCierre": None,
+                }
+                self_mongo.insert_single_document(
+                    dict_alerta_esfuerzos, coleccion_alerta
+                )
+
+                last_mongo_id = self.obtener_id_mongo_alerta()
+
+                fecha_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                query_insert_alerta = f"""INSERT INTO SF_AlertasProceso_Activas
+                                                (Sector, Variable, Anomalia, Descripcion, Estado, Atendida, FechaCreacion, FechaCierre, MongoID)
+                                            VALUES
+                                                ('Salida Hornos',
+                                                'Gap entre vidrios',
+                                                'Sin medición',
+                                                'Orden {orden_idx} sin registro de GASP',
+                                                'Activa',
+                                                0,
+                                                '{fecha_str}',
+                                                NULL,
+                                                '{last_mongo_id}')
+                                        """
+                SqlUtilities.insert_database_sf(query_insert_alerta)
+
+    def obtener_id_mongo_alerta(self):
+
+        self_mongo = MongoConnector()
+        coleccion_alerta = self_mongo.db["AlertasSalidaHornos"]
+        ultimo_id = self_mongo.get_last_document(
+            {"Sector": "Salida Hornos"}, coleccion_alerta
+        )
+        if ultimo_id:
+            id_alerta = ultimo_id["_id"]
+
+        return id_alerta
+
+    def enviar_email(self):
+        if not self.df_requeridos_h2o.empty:
+            head = "Alerta H2O - AGP sGlass"
+            subject = "SmartFactory H2O ALERTA"
+            description = "Se encontraron los siguientes parabrisas en bloque blindado (previo a ensamble) que no tienen medición reportada en la powerapp de pruebas de agua - H2O:"
+            emails = [
+                "dbareno@agpglass.com",
+            ]
+            SendEmail.mail_supervisor(
+                self.df_requeridos_h2o, head, subject, description, emails
+            )
+        else:
+            print("no hacen falta h2o en blindado")
+    
+    def enviar_whatsapp(self):
+        # Solo si hay filas pendientes
+        if self.df_requeridos_h2o.empty:
+            return
+
+        header = "⚠️ ALERTA H2O: Parabrisas sin registro de agua\n\n"
+        lines = []
+        # Asume que df_requeridos_h2o ya tiene columnas Orden, KeyModel y Vehiculo
+        for _, row in self.df_requeridos_h2o.iterrows():
+            lines.append(
+                f"Orden: {row['Orden']} - KeyModel: {row['KeyModel']} - Veh: {row['Vehiculo']}"
+            )
+
+        mensaje = header + "\n".join(lines)
+
+        bot = BotWhatsapp()
+        bot.enviar_mensaje(mensaje)
+
+
+    def ejecutar_blindado(self):
+        self.comparar_zfer_medidos()
+        self.enviar_email()
+        #self.enviar_whatsapp()
+        #self.cargar_bd()
+        
+

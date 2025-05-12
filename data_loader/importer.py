@@ -1,5 +1,5 @@
 from functions.alerta_gasp import AuditorEsfuerzos
-from functions.alerta_h20 import AuditorPruebasAgua
+from functions.alerta_h20 import AuditorPruebasAgua, AuditorPruebasAguaBlindado
 from functions.alerta_temperatura_curv import AuditorTemperaturaCurvado
 from functions.alerta_negativos_gasp import AuditorValoresEsfuerzos
 from functions.alerta_perdida_datos import AuditorPerdidaDatos

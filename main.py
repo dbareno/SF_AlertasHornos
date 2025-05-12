@@ -29,6 +29,10 @@ def main(opcion):
     elif opcion == 'ACTUALIZAR':
         actualizador = ActualizadorAlertas()
         actualizador.ejecutar()
+    
+    elif opcion == 'AGUABB':
+        auditor_blindado = AuditorPruebasAguaBlindado()
+        auditor_blindado.ejecutar_blindado()
 
 if __name__ == "__main__":
     opcion = sys.argv[1]
