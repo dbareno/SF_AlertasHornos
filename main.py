@@ -23,6 +23,7 @@ def main(opcion):
         print("Iniciando auditoría PERDIDAS")
         hornos = ['H1','H2', "H10", "S1", "S2", "S3"]
         for horno in hornos:
+            print(f"Ejecutando para horno: {horno}")
             alerta_perdida_datos = AuditorPerdidaDatos(horno)
             alerta_perdida_datos.ejecutar()
     
