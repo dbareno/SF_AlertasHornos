@@ -1,8 +1,16 @@
 from data_loader.importer import *
 
-def main(opcion):
+"""
+Ejecutar normalmente alerta por mediciones insuficientes	python main.py GASP
+Ejecutar en modo test (sin guardar ni enviar nada)	        python main.py GASP --test
+Ejecutar alerta solo si no hay ninguna medición	            python main.py GASP --tipo=sin_medicion
+Ejecutar alerta por mediciones insuficientes en modo test	python main.py GASP --tipo=medicion_insuficiente --test
+"""
+
+
+def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
     if opcion == "GASP":
-        alertaGASP=AuditorEsfuerzos()
+        alertaGASP=AuditorEsfuerzos(modo_test = modo_test, tipo_alerta = tipo_alerta)
         alertaGASP.ejecutar()
     
     elif opcion == 'AGUA':
@@ -35,6 +43,22 @@ def main(opcion):
         auditor_blindado = AuditorPruebasAguaBlindado()
         auditor_blindado.ejecutar_blindado()
 
+
+
 if __name__ == "__main__":
+    import sys
+
+    if len(sys.argv) < 2:
+        print("Uso: python main.py <OPCION> [--test] [--tipo=sin_medicion|medicion_insuficiente]")
+        sys.exit(1)
+
     opcion = sys.argv[1]
-    main(opcion)
+    modo_test = "--test" in sys.argv
+    tipo_alerta = "medicion_insuficiente"  # valor por defecto
+
+    # Buscar argumento --tipo=...
+    for arg in sys.argv:
+        if arg.startswith("--tipo="):
+            tipo_alerta = arg.split("=")[1]
+
+    main(opcion, modo_test=modo_test, tipo_alerta=tipo_alerta)
