@@ -40,7 +40,7 @@ class BotWhatsapp:
                 self.group_id,
                 "",  # texto temporal que luego será reemplazado
                 wait_time=self.wait_time,
-                tab_close=False 
+                tab_close=False
             )
 
             # Espera a que cargue WhatsApp Web y el chat esté activo
