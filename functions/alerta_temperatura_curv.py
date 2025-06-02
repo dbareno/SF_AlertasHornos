@@ -178,8 +178,8 @@ class AuditorTemperaturaCurvado:
 
         # Cabecera y detalle
         header = (
-            f"⚠️ ALERTA Temperatura Curvado {self.horno} - {self.anomalia}\n"
-            f"Setpoint: {self.temp_setpoint}°C  Real: {self.temp_control}°C\n\n"
+            f"⚠️ ALERTA Temperatura Curvado {self.horno} - {self.anomalia}\n\n"
+            f"Setpoint: {self.temp_setpoint}°C  Real: {self.temp_control}°C"
         )
         mensaje = header
 
@@ -193,5 +193,5 @@ class AuditorTemperaturaCurvado:
         """
         self.comparar_temperaturas()
         #self.cargar_bd()
-        #self.enviar_email()
+        self.enviar_email()
         self.enviar_whatsapp()

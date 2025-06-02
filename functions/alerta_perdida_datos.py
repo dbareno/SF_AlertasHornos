@@ -404,14 +404,14 @@ class AuditorPerdidaDatos:
             return
 
         header = (
-            f"Se encontraron las siguientes pérdidas de datos en el horno {self.horno} "
+            f"⚠️ ALERTA PERDIDA DE DATOS: Se encontraron las siguientes tablas con pérdidas en el horno {self.horno} "
             f"durante la última hora:\n\n"
         )
         lines = []
         for i, row in enumerate(self.df_resultados.itertuples(), start=1):
             tabla = row.tabla
             dur_min = round(row.duracion.total_seconds() / 60, 1)
-            lines.append(f"{i}) {tabla} - {dur_min} min")
+            lines.append(f"{i}) Tabla/s: {tabla} -  Tiempo de datos perdido: {dur_min} min")
 
         mensaje = header + "\n".join(lines)
 
@@ -420,6 +420,6 @@ class AuditorPerdidaDatos:
 
     def ejecutar(self):
         self.alerta_individual()
-        #self.enviar_email()
+        self.enviar_email()
         #self.generar_alerta_agrupada_mongo()
         self.enviar_whatsapp()
