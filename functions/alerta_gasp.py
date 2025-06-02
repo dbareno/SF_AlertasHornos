@@ -434,7 +434,7 @@ class AuditorEsfuerzos:
                 print(f"Se envia alerta")
                 self.enviar_email_sin_medicion()
                 self.cargar_bd_sin_medicion()
-                #self.enviar_whatsapp_sin_medicion()
+                self.enviar_whatsapp_sin_medicion()
             
         elif self.tipo_alerta == "medicion_insuficiente":
             porcentaje = self.calcular_porcentaje_medicion()
@@ -445,4 +445,4 @@ class AuditorEsfuerzos:
                 print(f"Medición insuficiente ({porcentaje:.2%}). Se generará alerta.")
                 self.enviar_email_medicion_insuficiente()
                 self.cargar_bd_medicion_insuficiente()
-                #self.enviar_whatsapp_medicion_insuficiente()
+                self.enviar_whatsapp_medicion_insuficiente()
