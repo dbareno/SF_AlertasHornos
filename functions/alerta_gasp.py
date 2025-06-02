@@ -8,17 +8,35 @@ import warnings
 import sys
 
 
+"""
+AuditorEsfuerzos
+
+Clase responsable de generar alertas para monitoreo de esfuerzos GASP en el área de 'Salida Hornos'.
+Soporta dos tipos de alerta:
+    1. sin_medicion: piezas actuales sin medición
+    2. medicion_insuficiente: porcentaje bajo de medición en el día anterior
+
+Incluye funciones para cálculo, consulta de datos, y notificación por correo, base de datos y WhatsApp.
+"""
+
+
 # Se suprime cualquier advertencia en la ejecución del código
 warnings.filterwarnings("ignore")
 log_manager = LogManager()  # Instancia de LogManager para registrar errores
 
 
 class AuditorEsfuerzos:
-
+    @log_manager.log_errors(sector = 'Auditor Esfuerzos')
     def __init__(self, modo_test, tipo_alerta):
+        """
+        Inicializador de la clase.
+        - modo_test: si True, no se envían correos ni se cargan datos.
+        - tipo_alerta: 'sin_medicion' o 'medicion_insuficiente'
+        """
         
         self.modo_test = modo_test
         self.tipo_alerta = tipo_alerta  #'sin_medicion' o 'medicion_insuficiente'
+        #Query base para extraer la información posterior a SALH desde calendario
         self.query_cal = """
                     SELECT
                         ZFER,
@@ -34,6 +52,7 @@ class AuditorEsfuerzos:
                         AND Vehiculo <> 'BMW X5 4D UTILITY'
                         AND TIPO_NOTIFI <> 'RECHAZO'
                 """
+        #Query que extrae todos los zfer que poseen caja
         self.query_caja = """
                           SELECT DISTINCT 
                             ZFER 
@@ -42,7 +61,7 @@ class AuditorEsfuerzos:
                           WHERE 
                             C_Caja = 1
                         """
-
+        #Query para extraer todas las piezas medidas durante los últimos 2 días
         self.query_gasp_medidos = """
                                 SELECT 
                                     Orden 
@@ -51,6 +70,7 @@ class AuditorEsfuerzos:
                                 WHERE 
                                     [Date] >= DATEADD(DAY, -2, CAST(GETDATE() AS DATE))
                                 """
+        #Query para extraer todos los parabrisas que pasaron por el bloque (excepto x5)
         self.query_fin_turno = """
                                 SELECT 
                                     DATE_NOTIF, 
@@ -63,17 +83,24 @@ class AuditorEsfuerzos:
                                 WHERE 
                                     TIPO_NOTIF = 'APROBADO'
                                     AND CLV_MODEL = 'SALH'
+                                    AND TXT_MATERIAL LIKE '000%'
+									AND TXT_MATERIAL <> '000 BMW G05 X5 4D U 2022'
                                     AND CAST(DATE_NOTIF AS DATE) = CAST(DATEADD(DAY, -1, GETDATE()) AS DATE)
 
                                 """
         
+    @log_manager.log_errors(sector = 'Auditor Esfuerzos')    
     def historico_sin_base(self):
-        # 1. Consultar con FIN_TURNO piezas que pasaron el día anterior
+        """
+        Evalúa qué piezas del día anterior no tienen base registrada y tienen caja.
+        Guarda el resultado en self.df_sin_base_con_caja_historico
+        """
+        # 1.Consultar con FIN_TURNO piezas que pasaron el día anterior
         df_historico = SqlUtilities.get_database_com(self.query_fin_turno)
         lista_zfer_historico = df_historico["ZFER"].dropna().tolist()
         lista_zfer_historico_formateada = tuple(f"'{z}'" for z in lista_zfer_historico)
 
-        #2. Consulta ZFER con base (Posición 99)
+        #2.Consulta ZFER con base (Posición 99)
         query_zferbom = f"""
                             SELECT DISTINCT 
                                 MATERIAL
@@ -89,14 +116,14 @@ class AuditorEsfuerzos:
         df_con_base["MATERIAL"] = df_con_base["MATERIAL"].astype(str).str.strip()
         zfer_con_base = df_con_base["MATERIAL"].tolist()
 
-        # 3. Filtrar SALH sin base
+        # 3.Filtrar SALH sin base
         df_sin_base = df_historico[~df_historico["ZFER"].isin(zfer_con_base)]
 
-        # 4. Traer solo los que tienen caja
+        # 4.Traer solo los que tienen caja
         df_caja = SqlUtilities.get_database_sf(self.query_caja)
         zfer_con_caja = df_caja["ZFER"].dropna().tolist()
 
-        # 5. Filtrar df_sin_base por los que sí están en la lista con caja
+        # 5.Filtrar df_sin_base por los que sí están en la lista con caja
         df_sin_base["ZFER"] = df_sin_base["ZFER"].astype(str)
         zfer_con_caja_str = list(map(str, zfer_con_caja))
         self.df_sin_base_con_caja_historico = df_sin_base[
@@ -105,13 +132,18 @@ class AuditorEsfuerzos:
 
         return self.df_sin_base_con_caja_historico
     
+    @log_manager.log_errors(sector = 'Auditor Esfuerzos')
     def comparar_ZFER_sin_base(self):
-        # 1. Consulta de calendario SALH
+        """
+        Evalúa qué piezas actuales (en calendario) no tienen base y sí tienen caja.
+        Guarda el resultado en self.df_sin_base_con_caja
+        """
+        # 1.Consulta de calendario SALH
         df_salh = SqlUtilities.get_database_cal(self.query_cal)
         lista_zfer_salh = df_salh["ZFER"].dropna().tolist()
         lista_zfer_formateada = tuple(f"'{z}'" for z in lista_zfer_salh)
 
-        # 2. Consulta ZFER con base (posición 99)
+        # 2.Consulta ZFER con base (posición 99)
         query_zferbom = f"""
                             SELECT DISTINCT 
                                 MATERIAL
@@ -126,23 +158,28 @@ class AuditorEsfuerzos:
         df_con_base["MATERIAL"] = df_con_base["MATERIAL"].astype(str).str.strip()
         zfer_con_base = df_con_base["MATERIAL"].tolist()
 
-        # 3. Filtrar SALH sin base
+        # 3.Filtrar SALH sin base
         df_sin_base = df_salh[~df_salh["ZFER"].isin(zfer_con_base)]
 
-        # 4. Traer solo los que tienen caja
+        # 4.Traer solo los que tienen caja
         df_caja = SqlUtilities.get_database_sf(self.query_caja)
         zfer_con_caja = df_caja["ZFER"].dropna().tolist()
 
-        # 5. Filtrar df_sin_base por los que sí están en la lista con caja
+        # 5.Filtrar df_sin_base por los que sí están en la lista con caja
         df_sin_base["ZFER"] = df_sin_base["ZFER"].astype(str)
         zfer_con_caja_str = list(map(str, zfer_con_caja))
         self.df_sin_base_con_caja = df_sin_base[
             df_sin_base["ZFER"].isin(zfer_con_caja_str)
         ]
 
-        return self.df_sin_base_con_caja            
-
+        return self.df_sin_base_con_caja
+                
+    @log_manager.log_errors(sector = 'Auditor Esfuerzos')
     def comparar_zfer_medidos(self):
+        """
+        Evalúa qué piezas con caja no han sido medidas (últimos 2 días).
+        Guarda medidas en self.df_medidas y las no medidas en self.df_sin_base_con_caja
+        """
         df_medidos_gasp = SqlUtilities.get_database_sf(self.query_gasp_medidos)
         df_medidos_gasp["Orden"] = df_medidos_gasp["Orden"].astype(str)
         self.df_sin_base_con_caja["Orden"] = self.df_sin_base_con_caja["Orden"].astype(str)
@@ -161,8 +198,12 @@ class AuditorEsfuerzos:
 
         return self.df_sin_base_con_caja
 
-    
+    @log_manager.log_errors(sector = 'Auditor Esfuerzos')
     def calcular_porcentaje_medicion(self):
+        """
+        Calcula el porcentaje de piezas medidas respecto a las requeridas el día anterior.
+        Retorna 1.0 si no hay requeridas.
+        """
         total_requeridas = len(self.df_sin_base_con_caja_historico) 
         query_medidas_hist = """
                                 SELECT 
@@ -180,7 +221,12 @@ class AuditorEsfuerzos:
         
         return total_medidas_dia_anterior / total_requeridas
 
+    @log_manager.log_errors(sector = 'Auditor Esfuerzos')
     def cargar_bd_sin_medicion(self):
+        """
+        Inserta en MongoDB y SQL una alerta por piezas sin medición.
+        Se ejecuta solo si no está en modo test y hay piezas sin medir.
+        """
         if not self.modo_test:
             if not self.df_sin_base_con_caja.empty:
                 self_mongo = MongoConnector()
@@ -222,7 +268,12 @@ class AuditorEsfuerzos:
             else:
                 print("No hay parabrisas con caja sin base sin medición")
 
+    @log_manager.log_errors(sector = 'Auditor Esfuerzos')
     def cargar_bd_medicion_insuficiente(self):
+        """
+        Inserta en MongoDB y SQL una alerta por medición insuficiente.
+        Usa el porcentaje de cumplimiento calculado.
+        """
         if not self.modo_test:
             porcentaje = self.calcular_porcentaje_medicion()
             if not self.df_sin_base_con_caja_historico.empty:
@@ -261,8 +312,11 @@ class AuditorEsfuerzos:
                 print("No hay datos para cargar en base de datos por medición insuficiente.")
 
 
+    @log_manager.log_errors(sector = 'Auditor Esfuerzos')
     def obtener_id_mongo_alerta(self):
-
+        """
+        Obtiene el último _id insertado en la colección de MongoDB.
+        """
         self_mongo = MongoConnector()
         coleccion_alerta = self_mongo.db["AlertasSalidaHornos"]
         ultimo_id = self_mongo.get_last_document(
@@ -273,7 +327,11 @@ class AuditorEsfuerzos:
 
         return id_alerta
 
+    @log_manager.log_errors(sector = 'Auditor Esfuerzos')
     def enviar_email_sin_medicion(self):
+        """
+        Envia un correo con listado de piezas sin medición actual.
+        """
         if not self.modo_test:
             if not self.df_sin_base_con_caja.empty:
                 head = "Alerta ESFUERZOS GASP - AGP sGlass"
@@ -292,7 +350,11 @@ class AuditorEsfuerzos:
                 )
             else: print("No hay piezas para medir")
 
+    @log_manager.log_errors(sector = 'Auditor Esfuerzos')
     def enviar_email_medicion_insuficiente(self):
+        """
+        Envia un correo con piezas que no fueron medidas ayer.
+        """
         if not self.modo_test:
             if not self.df_sin_base_con_caja_historico.empty:
                 head = "Alerta por Medición GASP Insuficiente - AGP sGlass"
@@ -316,7 +378,11 @@ class AuditorEsfuerzos:
                 print("No hay piezas sin medir para enviar correo por medición insuficiente.")
 
         
+    @log_manager.log_errors(sector = 'Auditor Esfuerzos')
     def enviar_whatsapp_sin_medicion(self):
+        """
+        Envia un mensaje por WhatsApp con las órdenes actuales sin medición.
+        """
         if not self.modo_test:
             if self.df_sin_base_con_caja.empty:
                 return
@@ -333,7 +399,11 @@ class AuditorEsfuerzos:
             bot = BotWhatsapp()
             bot.enviar_mensaje(mensaje)
 
+    @log_manager.log_errors(sector = 'Auditor Esfuerzos')
     def enviar_whatsapp_medicion_insuficiente(self):
+        """
+        Envia un mensaje de WhatsApp indicando el porcentaje insuficiente de medición.
+        """
         if not self.modo_test:
             if self.df_sin_base_con_caja_historico.empty:
                 return
@@ -347,6 +417,11 @@ class AuditorEsfuerzos:
 
 
     def ejecutar(self):
+        """
+        Ejecuta el flujo completo de validación, según tipo de alerta:
+        - 'sin_medicion': evalúa día actual
+        - 'medicion_insuficiente': evalúa día anterior
+        """
         self.comparar_ZFER_sin_base()
         self.comparar_zfer_medidos()
         self.historico_sin_base()
