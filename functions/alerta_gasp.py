@@ -177,10 +177,10 @@ class AuditorEsfuerzos:
 
         if total_requeridas == 0:
             return 1.0  # Si no hay piezas requeridas,se asume cumplimiento completo
-
+        
         return total_medidas_dia_anterior / total_requeridas
 
-    def cargar_bd(self):
+    def cargar_bd_sin_medicion(self):
         if not self.modo_test:
             if not self.df_sin_base_con_caja.empty:
                 self_mongo = MongoConnector()
@@ -222,6 +222,45 @@ class AuditorEsfuerzos:
             else:
                 print("No hay parabrisas con caja sin base sin medición")
 
+    def cargar_bd_medicion_insuficiente(self):
+        if not self.modo_test:
+            porcentaje = self.calcular_porcentaje_medicion()
+            if not self.df_sin_base_con_caja_historico.empty:
+                self_mongo = MongoConnector()
+                coleccion_alerta = self_mongo.db["AlertasSalidaHornos"]
+                dict_alerta_esfuerzos = {
+                "Sector": "Salida Hornos",
+                "Variable": "Tensión Superficial",
+                "Anomalia": "Medición insuficiente",
+                "Descripcion": f"Se midió un {porcentaje: .1%} de piezas el dia anterior, debería ser al menos 20%",
+                "Estado": "Activa",
+                "Atendida": False,
+                "FechaCreacion": datetime.now(),
+                "FechaCierre": None,
+                }
+                self_mongo.insert_single_document(dict_alerta_esfuerzos, coleccion_alerta)
+
+                last_mongo_id = self.obtener_id_mongo_alerta()
+                fecha_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+                query_insert_alerta = f"""INSERT INTO SF_AlertasProceso_Activas
+                    (Sector, Variable, Anomalia, Descripcion, Estado, Atendida, FechaCreacion, FechaCierre, MongoID)
+                    VALUES
+                    ('Salida Hornos',
+                    'Tensión Superficial',
+                    'Medición insuficiente',
+                    'Se midió un {porcentaje:.1%} de piezas el día anterior, se esperaba un 80%',
+                    'Activa',
+                    0,
+                    '{fecha_str}',
+                    NULL,
+                    '{last_mongo_id}')
+                """
+                SqlUtilities.insert_database_sf(query_insert_alerta)
+            else:
+                print("No hay datos para cargar en base de datos por medición insuficiente.")
+
+
     def obtener_id_mongo_alerta(self):
 
         self_mongo = MongoConnector()
@@ -234,7 +273,7 @@ class AuditorEsfuerzos:
 
         return id_alerta
 
-    def enviar_email(self):
+    def enviar_email_sin_medicion(self):
         if not self.modo_test:
             if not self.df_sin_base_con_caja.empty:
                 head = "Alerta ESFUERZOS GASP - AGP sGlass"
@@ -252,8 +291,32 @@ class AuditorEsfuerzos:
                     self.df_sin_base_con_caja, head, subject, description, emails
                 )
             else: print("No hay piezas para medir")
+
+    def enviar_email_medicion_insuficiente(self):
+        if not self.modo_test:
+            if not self.df_sin_base_con_caja_historico.empty:
+                head = "Alerta por Medición GASP Insuficiente - AGP sGlass"
+                subject = "SmartFactory GASP ALERTA - Medición insuficiente"
+                description = (
+                    "Durante el día anterior, la cantidad de piezas medidas fue inferior al umbral esperado según la carta de control.\n"
+                    "A continuación se listan las piezas que pasaron por el bloque pero no tienen medición registrada en la powerapp de Esfuerzos - GASP:"
+                )
+                emails = [
+                    "dbareno@agpglass.com",
+                    "jcmartinez@agpglass.com",
+                    "sbarreto@agpglass.com",
+                    "krobles@agpglass.com",
+                    "iguerra@agpglass.com",
+                    "lcantillo@agpglass.com"
+                ]
+                SendEmail.mail_supervisor(
+                    self.df_sin_base_con_caja_historico, head, subject, description, emails
+                )
+            else:
+                print("No hay piezas sin medir para enviar correo por medición insuficiente.")
+
         
-    def enviar_whatsapp(self):
+    def enviar_whatsapp_sin_medicion(self):
         if not self.modo_test:
             if self.df_sin_base_con_caja.empty:
                 return
@@ -270,6 +333,18 @@ class AuditorEsfuerzos:
             bot = BotWhatsapp()
             bot.enviar_mensaje(mensaje)
 
+    def enviar_whatsapp_medicion_insuficiente(self):
+        if not self.modo_test:
+            if self.df_sin_base_con_caja_historico.empty:
+                return
+            porcentaje= self.calcular_porcentaje_medicion()
+            mensaje = f"""⚠️ ALERTA GASP: Medición insuficiente (día anterior)\n\n
+            Se esperaba una medición del 80%, se midió un {porcentaje:.2%} """
+
+            bot = BotWhatsapp()
+            bot.enviar_mensaje(mensaje)
+
+
 
     def ejecutar(self):
         self.comparar_ZFER_sin_base()
@@ -280,6 +355,11 @@ class AuditorEsfuerzos:
             if self.df_sin_base_con_caja.empty:
                 print("Todas las piezas han sido medidas.")
                 return  #No envía alerta
+            else:
+                print(f"Se envia alerta")
+                self.enviar_email_sin_medicion()
+                self.cargar_bd_sin_medicion()
+                #self.enviar_whatsapp_sin_medicion()
             
         elif self.tipo_alerta == "medicion_insuficiente":
             porcentaje = self.calcular_porcentaje_medicion()
@@ -288,8 +368,6 @@ class AuditorEsfuerzos:
                 return  #No envía alerta
             else:
                 print(f"Medición insuficiente ({porcentaje:.2%}). Se generará alerta.")
-
-        #Si no se hace return en los bloques anteriores, se ejectura lo siguiente:
-        self.enviar_email()
-        self.cargar_bd()
-        self.enviar_whatsapp()
+                self.enviar_email_medicion_insuficiente()
+                self.cargar_bd_medicion_insuficiente()
+                #self.enviar_whatsapp_medicion_insuficiente()
