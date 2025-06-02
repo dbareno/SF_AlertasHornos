@@ -151,7 +151,19 @@ class AuditorPruebasAguaBlindado():
 
     def __init__(self):
 
-        self.query_tcal_blindado= """
+        self.query_boro = """
+                            SELECT MATERIAL
+                            FROM ODATA_ZFER_BOM WITH (NOLOCK)
+                            WHERE TIPO = 'BORO'
+                        """
+        
+        self.query_cal_preensa= """
+                            SELECT ZFER
+                            FROM TCAL_CALENDARIO_COLOMBIA_DIRECT WITH (NOLOCK)
+                            WHERE KeyModel = 'PREENSA'
+                        """
+
+        """self.query_tcal_blindado= 
                                 SELECT Orden, ZFER, KeyModel, Vehiculo, CodTipoPieza
                                 FROM TCAL_CALENDARIO_COLOMBIA_DIRECT
                                 WHERE 
@@ -228,6 +240,12 @@ class AuditorPruebasAguaBlindado():
                                 WHERE 
                                     [Date] >= DATEADD(DAY, -2, CAST(GETDATE() AS DATE))
                                 """
+
+    def comparar_zfer_boro_calendario(self):
+        self.piezas_con_boro = SqlUtilities.get_database_sap(self.query_boro)
+        self.piezas_en_preensa = SqlUtilities.get_database_cal(self.query_cal_preensa)
+        self.df_medidos_h2o = SqlUtilities.get_database_sf(self.query_h2o_medidos)
+
 
 
     def comparar_zfer_medidos(self):
@@ -312,19 +330,19 @@ class AuditorPruebasAguaBlindado():
             print("no hacen falta h2o en blindado")
     
     def enviar_whatsapp(self):
-        # Solo si hay filas pendientes
+        #Solo si hay filas pendientes
         if self.df_requeridos_h2o.empty:
             return
 
         header = "⚠️ ALERTA H2O: Parabrisas sin registro de agua\n\n"
         lines = []
-        # Asume que df_requeridos_h2o ya tiene columnas Orden, KeyModel y Vehiculo
-        for _, row in self.df_requeridos_h2o.iterrows():
+        #Asume que df_requeridos_h2o ya tiene columnas Orden, KeyModel y Vehiculo
+        for _, row in self.df_requeridos_h2o.iterrows(): #Transorma un DF en lineas
             lines.append(
                 f"Orden: {row['Orden']} - KeyModel: {row['KeyModel']} - Veh: {row['Vehiculo']}"
             )
 
-        mensaje = header + "\n".join(lines)
+        mensaje = header + "\n".join(lines) #Adjunta todas las líneas al encabezado del mensaje
 
         bot = BotWhatsapp()
         bot.enviar_mensaje(mensaje)
