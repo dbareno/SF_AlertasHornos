@@ -396,7 +396,7 @@ class AuditorEsfuerzos:
 
             mensaje = header + "\n".join(lines)
 
-            bot = BotWhatsapp()
+            bot = BotWhatsapp(grupo="Alertas Hornos")
             bot.enviar_mensaje(mensaje)
 
     @log_manager.log_errors(sector = 'Auditor Esfuerzos')
@@ -411,10 +411,8 @@ class AuditorEsfuerzos:
             mensaje = f"""⚠️ ALERTA GASP: Medición insuficiente (día anterior)\n\n
             Se esperaba una medición del 80%, se midió un {porcentaje:.2%} """
 
-            bot = BotWhatsapp()
+            bot = BotWhatsapp(grupo="Alertas Hornos") 
             bot.enviar_mensaje(mensaje)
-
-
 
     def ejecutar(self):
         """
