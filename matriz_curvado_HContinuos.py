@@ -90,6 +90,10 @@ def analizar_ciclos(start_time, end_time, horno):
     señales = df['tabla'].unique()
     señales = pd.Series(señales)
     
+
+    # 🎯 Filtrar solo la ruta térmica real de la pieza
+    df = recortar_ruta_pieza(df)
+
     # Configurar gráfico
     fig, ax = configurar_grafico(horno)
     colores = plt.colormaps[CMAP](range(len(señales)))
@@ -117,7 +121,7 @@ def analizar_ciclos(start_time, end_time, horno):
             'duraciones': ciclos_completos['Delta_Tiempo'].tolist(),
             'gradientes': ciclos_completos['Gradiente'].tolist(),
             'tiempo_curvado': tiempo_curv,
-            'max_temp': max(signal),
+            'max_temp': max(signal) if len(signal) > 0 else np.nan,
         }
         print(f'señal: {señal}, ciclos: {len(ciclos_completos)}, max_temp: {ciclos[señal]["max_temp"]:.1f}°C')
         
@@ -237,6 +241,96 @@ def process_data_and_save_results(path_inputFile, path_outputFile):
     output_file = path_outputFile
     results_df.to_excel(output_file, index=False)
     print(f"\nResultados guardados en '{output_file}'")
+
+def recortar_ruta_pieza(df, t_buffer=pd.Timedelta(minutes=20)):
+    """
+    Filtra el DataFrame para conservar la ruta térmica de la pieza pasando por:
+    PC1 → PC2 → PC3 → Curvado → E1 → E2 → E3.
+    Usa continuidad temporal flexible con un buffer entre zonas.
+    """
+    zonas = ["PC1", "PC2", "PC3", "Curvado", "E1", "E2", "E3"]
+    df_filtrado = pd.DataFrame()
+    t_prev_fin = None
+
+    for zona in zonas:
+        grupo = df[df['tabla'].str.contains(zona, case=False)].copy()
+        if grupo.empty:
+            print(f"[⚠️] Zona {zona} no encontrada.")
+            continue
+
+        grupo['TIEMPO'] = pd.to_datetime(grupo['TIEMPO'])
+        grupo = grupo.sort_values('TIEMPO').reset_index(drop=True)
+
+        # Aplicar buffer si ya pasamos por una zona anterior
+        if t_prev_fin is not None:
+            grupo = grupo[grupo['TIEMPO'] > (t_prev_fin - t_buffer)]
+            if grupo.empty:
+                print(f"[⚠️] Zona {zona} sin datos después de {t_prev_fin - t_buffer}.")
+                continue
+
+        signal = grupo['DATO'].values
+        tiempo = grupo['TIEMPO'].values
+
+        min_idx, _ = find_peaks(-signal, prominence=5, distance=50)
+        max_idx, _ = find_peaks(signal, prominence=5, distance=50)
+
+        if zona in ["PC1", "PC2", "PC3"]:
+            for min_i in min_idx:
+                max_later = max_idx[max_idx > min_i]
+                if len(max_later) > 0:
+                    max_i = max_later[0]
+                    df_zona = grupo.iloc[min_i:max_i + 1]
+                    df_filtrado = pd.concat([df_filtrado, df_zona])
+                    t_prev_fin = df_zona['TIEMPO'].iloc[-1]
+                    break
+            else:
+                print(f"[⚠️] No se encontró mínimo → máximo en {zona}.")
+
+        elif zona == "Curvado":
+            grad = np.gradient(signal)
+            
+            # Parámetros de sensibilidad
+            umbral_subida = 0.1
+            umbral_bajada = -0.1
+            min_segmento_sostenido = 8  # número mínimo de puntos consecutivos
+
+            # Detectar tramos sostenidos de subida
+            subida_mask = grad > umbral_subida
+            subida_segmentos = np.flatnonzero(np.convolve(subida_mask.astype(int), np.ones(min_segmento_sostenido, dtype=int), mode='valid') == min_segmento_sostenido)
+            
+            # Detectar tramos sostenidos de bajada
+            bajada_mask = grad < umbral_bajada
+            bajada_segmentos = np.flatnonzero(np.convolve(bajada_mask.astype(int), np.ones(min_segmento_sostenido, dtype=int), mode='valid') == min_segmento_sostenido)
+
+            if len(subida_segmentos) > 0 and len(bajada_segmentos) > 0:
+                start_i = subida_segmentos[0]
+                end_candidates = bajada_segmentos[bajada_segmentos > start_i]
+
+                if len(end_candidates) > 0:
+                    end_i = end_candidates[0] + min_segmento_sostenido  # +N para cubrir toda la bajada
+
+                    df_zona = grupo.iloc[start_i:end_i + 1]
+                    df_filtrado = pd.concat([df_filtrado, df_zona])
+                    t_prev_fin = df_zona['TIEMPO'].iloc[-1]
+                else:
+                    print(f"[⚠️] Bajada sostenida no detectada después de subida en {zona}.")
+            else:
+                print(f"[⚠️] Subida o bajada sostenida no encontrada en {zona}.")
+
+
+        elif zona in ["E1", "E2", "E3"]:
+            for max_i in max_idx:
+                min_later = min_idx[min_idx > max_i]
+                if len(min_later) > 0:
+                    min_i = min_later[0]
+                    df_zona = grupo.iloc[max_i:min_i + 1]
+                    df_filtrado = pd.concat([df_filtrado, df_zona])
+                    t_prev_fin = df_zona['TIEMPO'].iloc[-1]
+                    break
+            else:
+                print(f"[⚠️] No se encontró máximo → mínimo en {zona}.")
+
+    return df_filtrado.reset_index(drop=True)
 
 data_df = pd.DataFrame({
     'HORNO': ['01-HCV002', '01-HCV002'],
