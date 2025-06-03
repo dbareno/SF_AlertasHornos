@@ -35,11 +35,10 @@ class ActualizadorAlertas:
     def eliminar_atentidas(self):    
         id_list_str = ','.join(str(id) for id in self.id_atendidas)    
         query_delete = f"""
-                        DELETE FROM SF_AlertasProcesos_Activas
+                        DELETE FROM SF_AlertasProceso_Activas
                         WHERE ID IN ({id_list_str})
                         """
-        print(query_delete)
-        #SqlUtilities.insert_database_sf(query_delete)        
+        SqlUtilities.insert_database_sf(query_delete)        
     
     
     def actualizar_historico(self):
@@ -75,7 +74,7 @@ class ActualizadorAlertas:
                                         )
                                 """
             
-            #SqlUtilities.insert_database_sf(query_insert_hist)
+            SqlUtilities.insert_database_sf(query_insert_hist)
         print("Historico Actualizado")
 
     def actualizar_alertas_mongos(self):
