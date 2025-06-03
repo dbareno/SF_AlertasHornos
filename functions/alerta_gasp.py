@@ -409,7 +409,7 @@ class AuditorEsfuerzos:
                 return
             porcentaje= self.calcular_porcentaje_medicion()
             mensaje = f"""⚠️ ALERTA GASP: Medición insuficiente (día anterior)\n\n
-            Se esperaba una medición del 80%, se midió un {porcentaje:.2%} """
+            Se esperaba una medición del 20%, se midió un {porcentaje:.2%}"""
 
             bot = BotWhatsapp(grupo="Alertas Hornos") 
             bot.enviar_mensaje(mensaje)
@@ -436,7 +436,7 @@ class AuditorEsfuerzos:
             
         elif self.tipo_alerta == "medicion_insuficiente":
             porcentaje = self.calcular_porcentaje_medicion()
-            if porcentaje >= 0.8:
+            if porcentaje >= 0.2:
                 print(f"Porcentaje de medición suficiente ({porcentaje:.2%}).")
                 return  #No envía alerta
             else:
