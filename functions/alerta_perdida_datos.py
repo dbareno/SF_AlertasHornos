@@ -415,7 +415,7 @@ class AuditorPerdidaDatos:
 
         mensaje = header + "\n".join(lines)
 
-        bot = BotWhatsapp()
+        bot = BotWhatsapp(grupo="Alertas Hornos")
         bot.enviar_mensaje(mensaje)
 
     def ejecutar(self):
