@@ -92,7 +92,9 @@ def analizar_ciclos(start_time, end_time, horno):
     
 
     #Filtrar solo la ruta térmica real de la pieza
-    df = recortar_ruta_pieza(df)
+    df_recortado  = recortar_ruta_pieza(df)
+    df = eliminar_solapamiento(df_recortado)
+    #df = rellenar_huecos_con_izquierda(df_sin_solapamiento, df)
 
     # Configurar gráfico
     fig, ax = configurar_grafico(horno)
@@ -246,7 +248,7 @@ def recortar_ruta_pieza(df, t_buffer=pd.Timedelta(minutes=20)):
     """
     Filtra el DataFrame para conservar la ruta térmica de la pieza pasando por:
     PC1 → PC2 → PC3 → Curvado → E1 → E2 → E3.
-    Usa continuidad temporal flexible con un buffer entre zonas.
+    Añade fallbacks cuando no se detectan los tramos mínimos/máximos o de gradiente.
     """
     zonas = ["PC1", "PC2", "PC3", "Curvado", "E1", "E2", "E3"]
     df_filtrado = pd.DataFrame()
@@ -261,7 +263,7 @@ def recortar_ruta_pieza(df, t_buffer=pd.Timedelta(minutes=20)):
         grupo['TIEMPO'] = pd.to_datetime(grupo['TIEMPO'])
         grupo = grupo.sort_values('TIEMPO').reset_index(drop=True)
 
-        # Aplicar buffer si ya pasamos por una zona anterior
+        # Aplicar buffer: solo conservar filas posteriores al fin de la zona anterior (+ un margen negativo si deseas)
         if t_prev_fin is not None:
             grupo = grupo[grupo['TIEMPO'] > (t_prev_fin - t_buffer)]
             if grupo.empty:
@@ -271,66 +273,281 @@ def recortar_ruta_pieza(df, t_buffer=pd.Timedelta(minutes=20)):
         signal = grupo['DATO'].values
         tiempo = grupo['TIEMPO'].values
 
+        # Detectar picos mínimos y máximos
         min_idx, _ = find_peaks(-signal, prominence=5, distance=50)
         max_idx, _ = find_peaks(signal, prominence=5, distance=50)
 
         if zona in ["PC1", "PC2", "PC3"]:
+            # -----------------------
+            # Lógica original: mínimo → máximo
+            # -----------------------
+            encontrado = False
             for min_i in min_idx:
                 max_later = max_idx[max_idx > min_i]
                 if len(max_later) > 0:
                     max_i = max_later[0]
-                    df_zona = grupo.iloc[min_i:max_i + 1]
+                    df_zona = grupo.iloc[min_i : max_i + 1]
                     df_filtrado = pd.concat([df_filtrado, df_zona])
                     t_prev_fin = df_zona['TIEMPO'].iloc[-1]
+                    encontrado = True
                     break
-            else:
-                print(f"[⚠️] No se encontró mínimo → máximo en {zona}.")
+
+            # -------------- Fallback --------------
+            if not encontrado:
+                # Si no hay min->max, tomamos todo el rango de la zona (o desde el primer índice hasta el último)
+                print(f"[Fallback PC] No se encontró mínimo→máximo en {zona}. Tomando toda la zona.")
+                df_zona = grupo.copy()
+                df_filtrado = pd.concat([df_filtrado, df_zona])
+                t_prev_fin = df_zona['TIEMPO'].iloc[-1]
 
         elif zona == "Curvado":
+            # -----------------------
+            # Lógica original: detectar tramo sostenido de gradiente
+            # -----------------------
             grad = np.gradient(signal)
             
-            # Parámetros de sensibilidad
             umbral_subida = 0.1
             umbral_bajada = -0.1
-            min_segmento_sostenido = 8  # número mínimo de puntos consecutivos
+            min_segmento_sostenido = 8  # puntos consecutivos
 
-            # Detectar tramos sostenidos de subida
             subida_mask = grad > umbral_subida
-            subida_segmentos = np.flatnonzero(np.convolve(subida_mask.astype(int), np.ones(min_segmento_sostenido, dtype=int), mode='valid') == min_segmento_sostenido)
-            
-            # Detectar tramos sostenidos de bajada
             bajada_mask = grad < umbral_bajada
-            bajada_segmentos = np.flatnonzero(np.convolve(bajada_mask.astype(int), np.ones(min_segmento_sostenido, dtype=int), mode='valid') == min_segmento_sostenido)
+
+            # Convolución para detectar segmentos sostenidos
+            subida_segmentos = np.flatnonzero(
+                np.convolve(subida_mask.astype(int), np.ones(min_segmento_sostenido, dtype=int), mode='valid') == min_segmento_sostenido
+            )
+            bajada_segmentos = np.flatnonzero(
+                np.convolve(bajada_mask.astype(int), np.ones(min_segmento_sostenido, dtype=int), mode='valid') == min_segmento_sostenido
+            )
 
             if len(subida_segmentos) > 0 and len(bajada_segmentos) > 0:
                 start_i = subida_segmentos[0]
                 end_candidates = bajada_segmentos[bajada_segmentos > start_i]
-
                 if len(end_candidates) > 0:
-                    end_i = end_candidates[0] + min_segmento_sostenido  # +N para cubrir toda la bajada
-
-                    df_zona = grupo.iloc[start_i:end_i + 1]
+                    end_i = end_candidates[0] + min_segmento_sostenido
+                    df_zona = grupo.iloc[start_i : end_i + 1]
                     df_filtrado = pd.concat([df_filtrado, df_zona])
                     t_prev_fin = df_zona['TIEMPO'].iloc[-1]
                 else:
                     print(f"[⚠️] Bajada sostenida no detectada después de subida en {zona}.")
+                    # Vamos al fallback
+                    encontrado_curv = False
             else:
                 print(f"[⚠️] Subida o bajada sostenida no encontrada en {zona}.")
+                encontrado_curv = False
 
+            # -------------- Fallback Curvado --------------
+            if 't_prev_fin' not in locals() or (len(subida_segmentos) == 0 or len(bajada_segmentos) == 0 or not(end_candidates.size > 0)):
+                # Opción A: buscar simplemente un primer máximo absoluto tras un mínimo alto
+                # 1) Tomamos el índice del valor mínimo global en Curvado
+                min_global_i = np.argmin(signal)
+                # 2) A partir de ahí, buscar el primer máximo que exceda cierto umbral relativo
+                #    por ejemplo, un 20% por encima del valor mínimo
+                umbral_temp = signal[min_global_i] + 0.2 * (np.max(signal) - signal[min_global_i])
+                posibles_max = np.where(signal > umbral_temp)[0]
+                if len(posibles_max) > 0 and posibles_max[0] > min_global_i:
+                    start_i = min_global_i
+                    end_i = posibles_max[0]
+                    df_zona = grupo.iloc[start_i : end_i + 1]
+                    df_filtrado = pd.concat([df_filtrado, df_zona])
+                    t_prev_fin = df_zona['TIEMPO'].iloc[-1]
+                    print(f"[Fallback Curvado A] Usado mínimo global→primer máximo por umbral en {zona}.")
+                else:
+                    # Opción B: si ni siquiera se cumple A, entonces tomar simplemente el tercio medio de la zona
+                    n = len(grupo)
+                    tercio_ini = n // 3
+                    tercio_fin = 2 * n // 3
+                    df_zona = grupo.iloc[tercio_ini : tercio_fin + 1]
+                    df_filtrado = pd.concat([df_filtrado, df_zona])
+                    t_prev_fin = df_zona['TIEMPO'].iloc[-1]
+                    print(f"[Fallback Curvado B] Tomando tercio medio de la zona {zona} por falta de detección.")
+            
+            # Limpiar variable local de fallback para la siguiente iteración
+            if 'encontrado_curv' in locals():
+                del encontrado_curv
 
         elif zona in ["E1", "E2", "E3"]:
+            # -----------------------
+            # Lógica original: máximo → mínimo
+            # -----------------------
+            encontrado_e = False
             for max_i in max_idx:
                 min_later = min_idx[min_idx > max_i]
                 if len(min_later) > 0:
                     min_i = min_later[0]
-                    df_zona = grupo.iloc[max_i:min_i + 1]
+                    df_zona = grupo.iloc[max_i : min_i + 1]
                     df_filtrado = pd.concat([df_filtrado, df_zona])
                     t_prev_fin = df_zona['TIEMPO'].iloc[-1]
+                    encontrado_e = True
                     break
-            else:
-                print(f"[⚠️] No se encontró máximo → mínimo en {zona}.")
+
+            # -------------- Fallback E1/E2/E3 --------------
+            if not encontrado_e:
+                print(f"[Fallback E] No se encontró máximo→mínimo en {zona}. Tomando toda la zona.")
+                df_zona = grupo.copy()
+                df_filtrado = pd.concat([df_filtrado, df_zona])
+                t_prev_fin = df_zona['TIEMPO'].iloc[-1]
+
+        # Asegurarse de que 't_prev_fin' existe para la siguiente iteración
+        if t_prev_fin is None:
+            # Si en algún caso no se asignó t_prev_fin (por lógica imprevista), lo tomamos como el último timestamp de 'grupo'
+            t_prev_fin = grupo['TIEMPO'].iloc[-1]
 
     return df_filtrado.reset_index(drop=True)
+
+
+def eliminar_solapamiento(df_recortado: pd.DataFrame) -> pd.DataFrame:
+    """
+    Aplica lógica “adelante→atrás” para todas las zonas:
+      - PC1 → PC2 → PC3 → Curvado → E1 → E2 → E3
+    Cada zona Z solo conserva filas con TIEMPO > último TIEMPO de la zona anterior.
+
+    Parámetros:
+      - df_recortado: DataFrame que ya contiene las filas segmentadas en zonas (por ejemplo, salida
+                      de recortar_ruta_pieza). Debe tener columnas 'tabla' (string) y 'TIEMPO' (datetime).
+
+    Retorna:
+      Un DataFrame con los mismos datos, pero garantizando que:
+        • PC2 arranque después (>) del último TIEMPO de PC1,
+        • PC3 arranque después (>) del último TIEMPO de PC2,
+        • Curvado arranque después (>) del último TIEMPO de PC3,
+        • E1 arranque después (>) del último TIEMPO de Curvado,
+        • E2 arranque después (>) del último TIEMPO de E1,
+        • E3 arranque después (>) del último TIEMPO de E2.
+    """
+
+    # Asegurarnos de que TIEMPO sea datetime
+    df = df_recortado.copy()
+    df['TIEMPO'] = pd.to_datetime(df['TIEMPO'])
+
+    # Definir el orden completo de zonas:
+    zona_order = ['PC1', 'PC2', 'PC3', 'Curvado', 'E1', 'E2', 'E3']
+
+    # Preparar un diccionario vacío donde guardaremos el DataFrame “limpio” de cada zona
+    bloques_limpios = {}
+
+    # Variable que lleva el último TIEMPO de la zona procesada
+    prev_max = None
+
+    # Recorrer todas las zonas en orden normal:
+    for zona in zona_order:
+        # Extraer todas las filas que pertenezcan a esta zona
+        mask = df['tabla'].str.contains(zona, case=False, na=False)
+        df_z = df[mask].sort_values('TIEMPO').copy()
+
+        if df_z.empty:
+            # Si no hay datos de esta zona, dejamos un DataFrame vacío
+            bloques_limpios[zona] = df_z
+            continue
+
+        if prev_max is not None:
+            # Solo mantenemos filas cuyo TIEMPO sea estrictamente mayor que prev_max
+            df_z = df_z[df_z['TIEMPO'] > prev_max].copy()
+
+        # Guardamos el bloque "limpio"
+        bloques_limpios[zona] = df_z
+
+        if not df_z.empty:
+            # Actualizamos prev_max al timestamp máximo de este bloque
+            prev_max = df_z['TIEMPO'].max()
+
+    # Finalmente, concatenamos todos los bloques en su orden original y los ordenamos por TIEMPO
+    lista_final = [bloques_limpios[z] for z in zona_order]
+    df_final = pd.concat(lista_final, ignore_index=True)
+    df_final = df_final.sort_values('TIEMPO').reset_index(drop=True)
+
+    return df_final
+
+def rellenar_huecos_con_izquierda(df_no_overlap: pd.DataFrame,
+                                  df_original: pd.DataFrame) -> pd.DataFrame:
+    """
+    Toma dos DataFrames:
+      - df_no_overlap: resultado de tu recorte sin solapamientos (zonas PC1→PC2→PC3→Curvado→E1→E2→E3).
+      - df_original:   el DataFrame crudo con TODAS las lecturas originales (antes del recorte).
+
+    Para cada par de zonas consecutivas (izquierda, derecha) en:
+        zones = ['PC1','PC2','PC3','Curvado','E1','E2','E3']
+    calcula el intervalo (t_end_izq, t_start_der) y extrae las filas de df_original donde:
+      • tabla contiene “zona_izq” (case-insensitive)
+      • TIEMPO está estrictamente entre t_end_izq y t_start_der
+
+    Esas filas se concatenan a df_no_overlap para “llenar” el hueco con la info de la zona izquierda.
+    Finalmente, se ordena todo por TIEMPO y se eliminan duplicados exactos en TIEMPO.
+    """
+
+    # 1) Asegurarnos de que TIEMPO sea datetime en ambos DataFrames
+    df_no = df_no_overlap.copy()
+    df_orig = df_original.copy()
+
+    df_no['TIEMPO'] = pd.to_datetime(df_no['TIEMPO'])
+    df_orig['TIEMPO'] = pd.to_datetime(df_orig['TIEMPO'])
+
+    # 2) Definir el orden de zonas
+    zones = ['PC1','PC2','PC3','Curvado','E1','E2','E3']
+
+    # 3) Empezaremos con una lista que contenga ya todas las filas "sin solapamiento"
+    lista_final = [df_no]
+
+    # 4) Para cada par consecutivo (izq→der) vamos a:
+    #    a) calcular t_end_izq = max TIEMPO de la zona izquierda en df_no
+    #    b) calcular t_start_der = min TIEMPO de la zona derecha en df_no
+    #    c) extraer de df_orig todas las filas de "zona izquierda" con TIEMPO en (t_end_izq, t_start_der)
+    #    d) añadirlas a lista_final
+    for i in range(len(zones) - 1):
+        zona_izq = zones[i]
+        zona_der = zones[i+1]
+
+        # 4a) t_end_izq
+        mask_izq = df_no['tabla'].str.contains(zona_izq, case=False, na=False)
+        if not mask_izq.any():
+            # Si la zona izquierda no aparece en df_no, no hay hueco que llenar a partir de ella
+            continue
+
+        t_end_izq = df_no.loc[mask_izq, 'TIEMPO'].max()
+
+        # 4b) t_start_der
+        mask_der = df_no['tabla'].str.contains(zona_der, case=False, na=False)
+        if not mask_der.any():
+            # Si la zona derecha no aparece en df_no, no hay nada con qué comparar,
+            # asumimos que no podemos llenar ningún hueco aquí.
+            continue
+
+        t_start_der = df_no.loc[mask_der, 'TIEMPO'].min()
+
+        # 4c) Extraer filas de df_orig que:
+        #       • pertenecen a zona_izq (tabla contenga zona_izq)
+        #       • TIEMPO esté en (t_end_izq, t_start_der)
+        mask_gap = (
+            (df_orig['tabla'].str.contains(zona_izq, case=False, na=False)) &
+            (df_orig['TIEMPO'] > t_end_izq) &
+            (df_orig['TIEMPO'] < t_start_der)
+        )
+        df_gap = df_orig[mask_gap].copy()
+
+        # 4d) Si es no vacío, lo agregamos a la lista de reconstrucción
+        if not df_gap.empty:
+            lista_final.append(df_gap)
+
+        # 4e) Si queda vacío (no hay registros en df_orig para “llenar”),
+        #     opcionalmente podemos “clonar” el último punto de (zona_izq, t_end_izq)
+        #     y repetirlo justo antes de t_start_der, si queremos garantizar al menos un valor.
+        #     Aquí dejamos el comentario para que decidas si lo necesitas:
+        #
+        # if df_gap.empty:
+        #     ultimo_reg = df_no[mask_izq].loc[df_no[mask_izq, 'TIEMPO'].idxmax()]
+        #     # Creamos una copia y la timestampeamos en t_end_izq + epsilon si queremos
+        #     clone = ultimo_reg.copy()
+        #     clone['TIEMPO'] = t_end_izq  # o t_end_izq + pd.Timedelta(seconds=1)
+        #     lista_final.append(pd.DataFrame([clone]))
+
+    # 5) Concatenar todos los pedazos y ordenar por TIEMPO
+    df_total = pd.concat(lista_final, ignore_index=True)
+    df_total = df_total.sort_values('TIEMPO').reset_index(drop=True)
+
+    # 6) Quitar duplicados exactos en TIEMPO, quedándonos con la primer aparición
+    df_total = df_total.drop_duplicates(subset='TIEMPO', keep='first')
+    return df_total
 
 data_df = pd.DataFrame({
     'HORNO': ['01-HCV002', '01-HCV002', '01-HCV002'],
