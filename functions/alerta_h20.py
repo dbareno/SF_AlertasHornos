@@ -135,7 +135,7 @@ class AuditorPruebasAgua:
 
         mensaje = header + "\n".join(lines)
 
-        bot = BotWhatsapp()
+        bot = BotWhatsapp(grupo="Alertas Hornos")
         bot.enviar_mensaje(mensaje)
 
 
@@ -143,7 +143,7 @@ class AuditorPruebasAgua:
         self.comparar_zfer_medidos()
         self.enviar_email()
         self.enviar_whatsapp()
-        #self.cargar_bd()
+        self.cargar_bd()
 
 
 
@@ -163,7 +163,7 @@ class AuditorPruebasAguaBlindado():
                             WHERE KeyModel = 'PREENSA'
                         """
 
-        """self.query_tcal_blindado= 
+        self.query_tcal_blindado= """
                                 SELECT Orden, ZFER, KeyModel, Vehiculo, CodTipoPieza
                                 FROM TCAL_CALENDARIO_COLOMBIA_DIRECT
                                 WHERE 
@@ -344,14 +344,14 @@ class AuditorPruebasAguaBlindado():
 
         mensaje = header + "\n".join(lines) #Adjunta todas las líneas al encabezado del mensaje
 
-        bot = BotWhatsapp()
+        bot = BotWhatsapp(grupo="Pruebas Whats auto")
         bot.enviar_mensaje(mensaje)
 
 
     def ejecutar_blindado(self):
         self.comparar_zfer_medidos()
-        self.enviar_email()
-        #self.enviar_whatsapp()
+        #self.enviar_email()
+        self.enviar_whatsapp()
         #self.cargar_bd()
         
 
