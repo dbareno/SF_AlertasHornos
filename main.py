@@ -1,11 +1,37 @@
 from data_loader.importer import *
 
 """
+IMPORTANTE 
+
+Este sistema utiliza un servidor Node.js (basado en whatsapp-web.js) como puente para enviar mensajes 
+a través de WhatsApp. El servidor debe estar ejecutándose de forma continua en segundo plano para 
+mantener la sesión activa y poder recibir peticiones HTTP desde Python.
+
+Para iniciar el servidor (Desde la temrinal de python):
+
+0. Seguir las instrucciones de index.js
+
+1. copiar la ruta relativa del archivo `index.js`
+
+2. Ejecutar el servidor con:
+   node (RUTA RELATIVA)
+
+Una vez iniciado, el servidor escucha en http://localhost:3000 y expone un endpoint `/api/mensaje` 
+que recibe solicitudes POST con el contenido y destino del mensaje (grupo o número).
+
+El cliente de WhatsApp mantiene la sesión iniciada localmente usando `LocalAuth`, por lo que solo 
+es necesario escanear el código QR la primera vez (PARA ESTE CASO ES EL NÚMERO OFICIAL DE SMART FACTORY).
+
+Este backend debe estar en ejecución antes de llamar a la clase `BotWhatsapp` desde Python.
+"""
+
+"""
 Ejecutar normalmente alerta por mediciones insuficientes	python main.py GASP
 Ejecutar en modo test (sin guardar ni enviar nada)	        python main.py GASP --test
 Ejecutar alerta solo si no hay ninguna medición	            python main.py GASP --tipo=sin_medicion
 Ejecutar alerta por mediciones insuficientes en modo test	python main.py GASP --tipo=medicion_insuficiente --test
 """
+
 
 
 def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
