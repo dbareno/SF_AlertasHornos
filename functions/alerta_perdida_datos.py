@@ -421,5 +421,5 @@ class AuditorPerdidaDatos:
     def ejecutar(self):
         self.alerta_individual()
         self.enviar_email()
-        #self.generar_alerta_agrupada_mongo()
+        self.generar_alerta_agrupada_mongo()
         self.enviar_whatsapp()
