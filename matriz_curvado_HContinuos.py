@@ -91,7 +91,7 @@ def analizar_ciclos(start_time, end_time, horno):
     señales = pd.Series(señales)
     
 
-    # 🎯 Filtrar solo la ruta térmica real de la pieza
+    #Filtrar solo la ruta térmica real de la pieza
     df = recortar_ruta_pieza(df)
 
     # Configurar gráfico
