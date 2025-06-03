@@ -333,9 +333,9 @@ def recortar_ruta_pieza(df, t_buffer=pd.Timedelta(minutes=20)):
     return df_filtrado.reset_index(drop=True)
 
 data_df = pd.DataFrame({
-    'HORNO': ['01-HCV002', '01-HCV002'],
-    'DateFormat': ['2025-05-06 20:00:00', '2025-05-12 03:00:00'],
-    'TXT_MATERIAL': ['Vehiculo1', 'Vehiculo2'],
+    'HORNO': ['01-HCV002', '01-HCV002', '01-HCV002'],
+    'DateFormat': ['2025-05-06 20:00:00', '2025-05-12 03:00:00','2025-05-08 18:00:00'],
+    'TXT_MATERIAL': ['Vehiculo1', 'Vehiculo2', 'Vehiculo3'],
     'ORDEN': [11114786, 11114826]
 })
 
