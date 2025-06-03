@@ -183,7 +183,7 @@ class AuditorTemperaturaCurvado:
         )
         mensaje = header
 
-        bot = BotWhatsapp()
+        bot = BotWhatsapp(grupo="Alertas Hornos")
         bot.enviar_mensaje(mensaje)
 
     def ejecutar(self):
