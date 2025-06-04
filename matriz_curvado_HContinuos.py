@@ -93,8 +93,8 @@ def analizar_ciclos(start_time, end_time, horno):
 
     #Filtrar solo la ruta térmica real de la pieza
     df_recortado  = recortar_ruta_pieza(df)
-    df = eliminar_solapamiento(df_recortado)
-    #df = rellenar_huecos_con_izquierda(df_sin_solapamiento, df)
+    df =  eliminar_solapamiento(df_recortado)
+ 
 
     # Configurar gráfico
     fig, ax = configurar_grafico(horno)
@@ -459,95 +459,58 @@ def eliminar_solapamiento(df_recortado: pd.DataFrame) -> pd.DataFrame:
 
     return df_final
 
-def rellenar_huecos_con_izquierda(df_no_overlap: pd.DataFrame,
-                                  df_original: pd.DataFrame) -> pd.DataFrame:
+def unir_e_interpolar(df, freq='1T'):
     """
-    Toma dos DataFrames:
-      - df_no_overlap: resultado de tu recorte sin solapamientos (zonas PC1→PC2→PC3→Curvado→E1→E2→E3).
-      - df_original:   el DataFrame crudo con TODAS las lecturas originales (antes del recorte).
+    Dado un DataFrame con al menos las columnas 'TIEMPO' (datetime) y 'DATO' (numérico),
+    devuelve un nuevo DataFrame cuya columna 'DATO' está totalmente
+    interpolada en un índice de tiempo uniforme desde el mínimo hasta el máximo de 'TIEMPO'.
 
-    Para cada par de zonas consecutivas (izquierda, derecha) en:
-        zones = ['PC1','PC2','PC3','Curvado','E1','E2','E3']
-    calcula el intervalo (t_end_izq, t_start_der) y extrae las filas de df_original donde:
-      • tabla contiene “zona_izq” (case-insensitive)
-      • TIEMPO está estrictamente entre t_end_izq y t_start_der
+    - df: DataFrame que ya no tiene solapamientos. Columnas mínimas:
+        • 'TIEMPO' (datetime)
+        • 'DATO'    (numérico)
+        • (opcional) 'tabla' — si la quieres conservar, se forward-fill para no romper el grupo.
 
-    Esas filas se concatenan a df_no_overlap para “llenar” el hueco con la info de la zona izquierda.
-    Finalmente, se ordena todo por TIEMPO y se eliminan duplicados exactos en TIEMPO.
+    - freq: frecuencia de muestreo. '1T' = cada minuto, '30S' = cada 30 segundos, etc.
+
+    Retorna un DataFrame con columnas:
+      • 'TIEMPO'  — cada punto de tiempo uniforme
+      • 'DATO'    — valores interpolados linealmente
+      • (opcional) 'tabla' — rellenada hacia adelante (ffill) para poder colorear por zona si quieres
     """
+    # 1) Asegurarnos de que TIEMPO es datetime y ordenar
+    df2 = df.copy()
+    df2['TIEMPO'] = pd.to_datetime(df2['TIEMPO'])
+    df2 = df2.sort_values('TIEMPO').reset_index(drop=True)
 
-    # 1) Asegurarnos de que TIEMPO sea datetime en ambos DataFrames
-    df_no = df_no_overlap.copy()
-    df_orig = df_original.copy()
+    # 2) Lo convertimos a un DataFrame con índice TIEMPO
+    #    Si tienes la columna 'tabla', la dejamos para forward-fill más abajo.
+    columnas_para_index = ['DATO']
+    if 'tabla' in df2.columns:
+        columnas_para_index.append('tabla')
+    df2 = df2.set_index('TIEMPO')
 
-    df_no['TIEMPO'] = pd.to_datetime(df_no['TIEMPO'])
-    df_orig['TIEMPO'] = pd.to_datetime(df_orig['TIEMPO'])
+    # 3) Generamos un índice de tiempo uniforme que vaya desde el primer timestamp 
+    #    hasta el último timestamp de df2, con paso = freq.
+    idx_uniforme = pd.date_range(start=df2.index.min(),
+                                 end=df2.index.max(),
+                                 freq=freq)
 
-    # 2) Definir el orden de zonas
-    zones = ['PC1','PC2','PC3','Curvado','E1','E2','E3']
+    # 4) Reindexamos: de este modo introducimos NaN en los huecos
+    df_reindexed = df2.reindex(idx_uniforme)
 
-    # 3) Empezaremos con una lista que contenga ya todas las filas "sin solapamiento"
-    lista_final = [df_no]
+    # 5) Interpolamos 'DATO' en todos esos huecos (método 'time' hace interpolación lineal según el datetime)
+    df_reindexed['DATO'] = df_reindexed['DATO'].interpolate(method='time')
 
-    # 4) Para cada par consecutivo (izq→der) vamos a:
-    #    a) calcular t_end_izq = max TIEMPO de la zona izquierda en df_no
-    #    b) calcular t_start_der = min TIEMPO de la zona derecha en df_no
-    #    c) extraer de df_orig todas las filas de "zona izquierda" con TIEMPO en (t_end_izq, t_start_der)
-    #    d) añadirlas a lista_final
-    for i in range(len(zones) - 1):
-        zona_izq = zones[i]
-        zona_der = zones[i+1]
+    # 6) Si existe columna 'tabla', hacemos forward-fill para llevar la etiqueta de la zona 
+    #    (así sigue clasificado a qué etapa pertenece cada tramo)
+    if 'tabla' in df_reindexed.columns:
+        df_reindexed['tabla'] = df_reindexed['tabla'].ffill()
 
-        # 4a) t_end_izq
-        mask_izq = df_no['tabla'].str.contains(zona_izq, case=False, na=False)
-        if not mask_izq.any():
-            # Si la zona izquierda no aparece en df_no, no hay hueco que llenar a partir de ella
-            continue
-
-        t_end_izq = df_no.loc[mask_izq, 'TIEMPO'].max()
-
-        # 4b) t_start_der
-        mask_der = df_no['tabla'].str.contains(zona_der, case=False, na=False)
-        if not mask_der.any():
-            # Si la zona derecha no aparece en df_no, no hay nada con qué comparar,
-            # asumimos que no podemos llenar ningún hueco aquí.
-            continue
-
-        t_start_der = df_no.loc[mask_der, 'TIEMPO'].min()
-
-        # 4c) Extraer filas de df_orig que:
-        #       • pertenecen a zona_izq (tabla contenga zona_izq)
-        #       • TIEMPO esté en (t_end_izq, t_start_der)
-        mask_gap = (
-            (df_orig['tabla'].str.contains(zona_izq, case=False, na=False)) &
-            (df_orig['TIEMPO'] > t_end_izq) &
-            (df_orig['TIEMPO'] < t_start_der)
-        )
-        df_gap = df_orig[mask_gap].copy()
-
-        # 4d) Si es no vacío, lo agregamos a la lista de reconstrucción
-        if not df_gap.empty:
-            lista_final.append(df_gap)
-
-        # 4e) Si queda vacío (no hay registros en df_orig para “llenar”),
-        #     opcionalmente podemos “clonar” el último punto de (zona_izq, t_end_izq)
-        #     y repetirlo justo antes de t_start_der, si queremos garantizar al menos un valor.
-        #     Aquí dejamos el comentario para que decidas si lo necesitas:
-        #
-        # if df_gap.empty:
-        #     ultimo_reg = df_no[mask_izq].loc[df_no[mask_izq, 'TIEMPO'].idxmax()]
-        #     # Creamos una copia y la timestampeamos en t_end_izq + epsilon si queremos
-        #     clone = ultimo_reg.copy()
-        #     clone['TIEMPO'] = t_end_izq  # o t_end_izq + pd.Timedelta(seconds=1)
-        #     lista_final.append(pd.DataFrame([clone]))
-
-    # 5) Concatenar todos los pedazos y ordenar por TIEMPO
-    df_total = pd.concat(lista_final, ignore_index=True)
-    df_total = df_total.sort_values('TIEMPO').reset_index(drop=True)
-
-    # 6) Quitar duplicados exactos en TIEMPO, quedándonos con la primer aparición
-    df_total = df_total.drop_duplicates(subset='TIEMPO', keep='first')
-    return df_total
+    # 7) Finalmente devolvemos un DataFrame con TIEMPO como columna de nuevo
+    df_continuo = (df_reindexed
+                   .reset_index()
+                   .rename(columns={'index': 'TIEMPO'}))
+    return df_continuo
 
 data_df = pd.DataFrame({
     'HORNO': ['01-HCV002', '01-HCV002', '01-HCV002'],

@@ -1,98 +1,101 @@
 from functions.log_manager import LogManager
-import sqlalchemy
-from sqlalchemy import create_engine
-import pyodbc
-import os, sys, json, warnings
+from sqlalchemy import create_engine, URL
+from dotenv import load_dotenv
 import pandas as pd
+import sqlalchemy
+import pyodbc
+import os
+
+
+"""
+Clase SqlUtilities
+
+Proporciona métodos estáticos para establecer conexiones seguras a distintas bases de datos SQL Server 
+(utilizando variables de entorno), ejecutar consultas SELECT y ejecutar comandos de inserción o actualización. 
+Cada método get_database_* utiliza un prefijo para leer las credenciales (SERVER, DB, DRIVER, USER, PASSWORD) 
+desde las variables de entorno correspondientes, simplificando y centralizando el manejo de conexiones.
+"""
+
 
 log_manager = LogManager()
 
-class SqlUtilities:
-    
-    @log_manager.log_errors(sector = 'Utilidades SQL')
-    def connect_sql(credenciales):
+class SqlUtilities:     
+    _ENV_PATHS = {
+        "COM":   os.path.join(os.path.dirname(__file__), "..", "data_loader", "comercial.env"),
+        "CAL":   os.path.join(os.path.dirname(__file__), "..", "data_loader", "calendario.env"),
+        "SF":    os.path.join(os.path.dirname(__file__), "..", "data_loader", "sf.env"),
+        "SAP":   os.path.join(os.path.dirname(__file__), "..", "data_loader", "sap.env"),
+        "MTTO":  os.path.join(os.path.dirname(__file__), "..", "data_loader", "mantenimiento.env"),
+        "SFPRV": os.path.join(os.path.dirname(__file__), "..", "data_loader", "sf_prv.env"),
+    }
 
-        with open(credenciales, "r") as file:
-            credenciales = json.load(file)
-            server_c = credenciales.get("SERVER")
-            db_c = credenciales.get("DB")
-            driver_c = credenciales.get("DRIVER")
-            user_c = credenciales.get("USER")
-            password_c = credenciales.get("PASSWORD")
+    @log_manager.log_errors(sector='Utilidades SQL')
+    def connect_sql(prefijo: str):
+        ruta_env = SqlUtilities._ENV_PATHS.get(prefijo.upper())
+        if ruta_env and os.path.isfile(ruta_env):
+            load_dotenv(ruta_env, override=True)
+        else:
+            raise RuntimeError(f"No se encontró .env para '{prefijo}'. Buscado en: {ruta_env}")
 
-        # Conexión SQL para recibir datos
-        conn = pyodbc.connect(
+        server_c   = os.getenv(f"{prefijo}_SERVER")
+        db_c       = os.getenv(f"{prefijo}_DB")
+        driver_c   = os.getenv(f"{prefijo}_DRIVER")
+        user_c     = os.getenv(f"{prefijo}_USER")
+        password_c = os.getenv(f"{prefijo}_PASSWORD")
+
+        if not all([server_c, db_c, driver_c, user_c, password_c]):
+            raise RuntimeError(f"Faltan variables de entorno para la conexión '{prefijo}'")
+
+        conn_string = (
             f"Driver={driver_c};"
             f"Server={server_c};"
             f"Database={db_c};"
             f"UID={user_c};"
             f"PWD={password_c};"
-            "Trusted_Connections=yes"
+            "Trusted_Connections=yes;"
         )
+        return pyodbc.connect(conn_string)
 
-        # Conexión SQL para enviar datos
-        connection_url = sqlalchemy.URL.create(
-            "mssql+pyodbc",
-            username=user_c,
-            password=password_c,
-            host=server_c,
-            database=db_c,
-            port=1433,
-            query={
-                "driver": driver_c,
-                "TrustServerCertificate": "yes",
-            },
-        )
-        engine = sqlalchemy.create_engine(connection_url)
-        connection = engine.connect()
-        return conn
-    
-    @log_manager.log_errors(sector = 'Utilidades SQL')
+    @log_manager.log_errors(sector='Utilidades SQL')
     def get_database_com(query: str):
-        file_path = "data_loader/datos_com.json"
-        conn = SqlUtilities.connect_sql(file_path)
-        bd = pd.read_sql(sql=query, con=conn)
-        return bd
-    
-    @log_manager.log_errors(sector = 'Utilidades SQL')
+        conn = SqlUtilities.connect_sql("COM")
+        df = pd.read_sql(sql=query, con=conn)
+        conn.close()
+        return df
+
+    @log_manager.log_errors(sector='Utilidades SQL')
     def get_database_cal(query: str):
-        file_path = "data_loader/datos_calendar.json"
-        conn = SqlUtilities.connect_sql(file_path)
-        bd = pd.read_sql(sql=query, con=conn)
-        return bd
+        conn = SqlUtilities.connect_sql("CAL")
+        df = pd.read_sql(sql=query, con=conn)
+        conn.close()
+        return df
 
-    @log_manager.log_errors(sector = 'Utilidades SQL')
+    @log_manager.log_errors(sector='Utilidades SQL')
     def get_database_sf(query: str):
-        file_path = "data_loader/datos_sf.json"
-        conn = SqlUtilities.connect_sql(file_path)
-        bd = pd.read_sql(sql=query, con=conn)
-        return bd
+        conn = SqlUtilities.connect_sql("SF")
+        df = pd.read_sql(sql=query, con=conn)
+        conn.close()
+        return df
 
-    @log_manager.log_errors(sector = 'Utilidades SQL')
+    @log_manager.log_errors(sector='Utilidades SQL')
     def get_database_sap(query: str):
-        file_path = "data_loader/datos_sap.json"
-        conn = SqlUtilities.connect_sql(file_path)
-        bd = pd.read_sql(sql=query, con=conn)
-        return bd
+        conn = SqlUtilities.connect_sql("SAP")
+        df = pd.read_sql(sql=query, con=conn)
+        conn.close()
+        return df
 
-    @log_manager.log_errors(sector = 'Utilidades SQL')
+    @log_manager.log_errors(sector='Utilidades SQL')
     def get_database_mtto(query: str):
-        file_path = "data_loader/datos_mantenimiento.json"
-        conn = SqlUtilities.connect_sql(file_path)
-        bd = pd.read_sql(sql=query, con=conn)
-        return bd
-    
-    @log_manager.log_errors(sector = 'Utilidades SQL')
+        conn = SqlUtilities.connect_sql("MTTO")
+        df = pd.read_sql(sql=query, con=conn)
+        conn.close()
+        return df
+
+    @log_manager.log_errors(sector='Utilidades SQL')
     def insert_database_sf(query: str):
-        file_path = "data_loader/datos_sf_adm.json"
-        conn = SqlUtilities.connect_sql(file_path)
+        conn = SqlUtilities.connect_sql("SFPRV")
         cursor = conn.cursor()
         cursor.execute(query)
         conn.commit()
         cursor.close()
         conn.close()
-
-
-
-
-
