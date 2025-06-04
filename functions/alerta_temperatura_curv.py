@@ -7,38 +7,53 @@ from datetime import datetime
 import pandas as pd
 import warnings
 
-# Se suprimen las advertencias para evitar mensajes innecesarios en la consola
+#Se suprimen las advertencias para evitar mensajes innecesarios en la consola
 warnings.filterwarnings("ignore")
 
-# Instancia del gestor de logs para registrar errores u eventos relevantes
+#Instancia del gestor de logs para registrar errores u eventos relevantes
 log_manager = LogManager()
 
 
 """
-Clase encargada de auditar la temperatura en la cabina de curvado de un horno (H1 o H2).
-Compara el valor de setpoint vs el valor real (controlado) y emite una alerta si hay exceso de temperatura.
+Auditoría automática para controlar la temperatura en la etapa de curvado.
+
+Esta clase compara la temperatura real (control) contra el setpoint configurado para el horno H1 o H2.
+Si se detecta una diferencia superior a 15 °C por exceso (real > setpoint + 15), se dispara una alerta
+que se registra en MongoDB y en SQL Server, y se notifica por correo y WhatsApp.
+
+Métodos:
+    - comparar_temperaturas(): Realiza la auditoría y define si hay alerta.
+    - cargar_bd(): Registra la alerta en bases de datos.
+    - enviar_email(): Envía notificación por correo.
+    - enviar_whatsapp(): Envía notificación por WhatsApp.
+    - ejecutar(): Método principal para correr todo el flujo.
 """
 
 
 class AuditorTemperaturaCurvado:
 
+    @log_manager.log_errors(sector='Auditor Temperaturas Curvado')
     def __init__(self, horno):
         """
-        Inicializa las consultas según el horno seleccionado.
+        Inicializa la clase seleccionando el horno (H1 o H2) y definiendo consultas SQL
+        para obtener las últimas mediciones de temperatura.
+
+        Args:
+            horno (str): Identificador del horno. Debe ser "H1" o "H2".
         """
         if horno == "H1":
             horno_set = "H1_Temp_setpoint_Curvado"
             horno_control = "H1_Temp_control_Curvado"
             self.horno = "H1"
-            divisor = 10
+            divisor = 10 #Datos vienen en decenas de grados
 
         elif horno == "H2":
             horno_set = "Hornos_2_Curvado_TemperaturaSetpoint"
             horno_control = "Hornos_2_Curvado_TemperaturaControl"
             self.horno = "H2"
-            divisor = 1
+            divisor = 1 #Datos ya vienen normalizados
 
-        # Consulta SQL para obtener el último setpoint
+        #Consulta SQL para obtener el último setpoint
         self.query_set = f"""
             SELECT TOP (1)
                 TIEMPO,
@@ -49,7 +64,7 @@ class AuditorTemperaturaCurvado:
                 TIEMPO DESC
         """
 
-        # Consulta SQL para obtener el último valor real (control)
+        #Consulta SQL para obtener el último valor real (control)
         self.query_control = f"""
             SELECT TOP (1)
                 TIEMPO,
@@ -60,6 +75,7 @@ class AuditorTemperaturaCurvado:
                 TIEMPO DESC
         """
 
+    @log_manager.log_errors(sector='Auditor Temperaturas Curvado')
     def comparar_temperaturas(self):
         """
         Compara el último valor de setpoint con el valor real.
@@ -68,18 +84,18 @@ class AuditorTemperaturaCurvado:
         También construye un DataFrame con los datos para uso en email.
         """
 
-        # Obtener datos desde la base de datos
+        #Obtener datos desde la base de datos
         df_setpoint = SqlUtilities.get_database_mtto(self.query_set)
         df_control = SqlUtilities.get_database_mtto(self.query_control)
 
-        # Extraer valores escalares de temperatura
+        #Extraer valores escalares de temperatura
         self.temp_setpoint = df_setpoint["DATO"].iloc[0]
         self.temp_control = df_control["DATO"].iloc[0]
 
-        # Calcular diferencia: setpoint - real
+        #Calcular diferencia: setpoint - real
         diferencia = self.temp_setpoint - self.temp_control
 
-        # Determinar si hay alerta de exceso de temperatura
+        #Determinar si hay alerta de exceso de temperatura
         if diferencia < -15:
             self.alerta = True
             self.anomalia = "Exceso de temperatura"
@@ -87,15 +103,16 @@ class AuditorTemperaturaCurvado:
             self.alerta = False
             print(f"Sin alertas en {self.horno}")
 
-        # Preparar el DataFrame para enviar por correo
+        #Preparar el DataFrame para enviar por correo
         df_setpoint_renamed = df_setpoint[["TIEMPO", "DATO"]].rename(
             columns={"DATO": "SETPOINT"}
         )
         df_control_renamed = df_control[["DATO"]].rename(columns={"DATO": "REAL"})
 
-        # Concatena ambos valores en un solo DataFrame
+        #Concatena ambos valores en un solo DataFrame
         self.df_email = pd.concat([df_setpoint_renamed, df_control_renamed], axis=1)
 
+    @log_manager.log_errors(sector='Auditor Temperaturas Curvado')
     def cargar_bd(self):
         """
         Si hay una alerta, se registra en MongoDB y se prepara una inserción para la base de datos SQL.
@@ -103,11 +120,11 @@ class AuditorTemperaturaCurvado:
         if not getattr(self, "alerta", False):
             return
 
-        # Conecta a MongoDB y selecciona colección
+        #Conecta a MongoDB y selecciona colección
         self_mongo = MongoConnector()
         coleccion_alerta = self_mongo.db["AlertasSalidaHornos"]
 
-        # Construye documento de alerta
+        #Construye documento de alerta
         dict_alerta = {
             "Sector": "Salida Hornos",
             "Variable": "Temperatura",
@@ -122,13 +139,13 @@ class AuditorTemperaturaCurvado:
             "FechaCierre": None,
         }
 
-        # Inserta en MongoDB
+        #Inserta en MongoDB
         self_mongo.insert_single_document(dict_alerta, coleccion_alerta)
 
-        # Obtiene el ID del documento recién insertado
+        #Obtiene el ID del documento recién insertado
         last_mongo_id = self.obtener_id_mongo_alerta()
 
-        # Query para insertar en base de datos SQL
+        #Query para insertar en base de datos SQL
         fecha_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         query_insert_alerta = f"""
             INSERT INTO SF_AlertasProceso_Activas
@@ -149,9 +166,11 @@ class AuditorTemperaturaCurvado:
 
         SqlUtilities.insert_database_sf(query_insert_alerta)
 
+    @log_manager.log_errors(sector='Auditor Temperaturas Curvado')
     def obtener_id_mongo_alerta(self):
         """
         Recupera el ID del último documento insertado en la colección Mongo.
+        Elaza la alerta de mongo con sql
         """
         self_mongo = MongoConnector()
         coleccion_alerta = self_mongo.db["AlertasSalidaHornos"]
@@ -161,6 +180,7 @@ class AuditorTemperaturaCurvado:
         if ultimo_doc:
             return ultimo_doc["_id"]
 
+    @log_manager.log_errors(sector='Auditor Temperaturas Curvado')
     def enviar_email(self):
         """
         Envía un correo al supervisor si hay una alerta activa.
@@ -176,6 +196,7 @@ class AuditorTemperaturaCurvado:
         # Envía correo con tabla de datos
         SendEmail.mail_supervisor(self.df_email, head, subject, description, emails)
 
+    @log_manager.log_errors(sector='Auditor Temperaturas Curvado')
     def enviar_whatsapp(self):
         """
         Envía un mensaje de WhatsApp si hay una alerta activa.
@@ -194,8 +215,10 @@ class AuditorTemperaturaCurvado:
 
     def ejecutar(self):
         """
-        Método principal para ejecutar toda la auditoría:
-        compara temperaturas, registra en BD y envía notificación si es necesario.
+        Ejecuta el flujo completo de auditoría:
+        1. Compara temperaturas.
+        2. Registra la alerta (si existe).
+        3. Notifica por correo y por WhatsApp.
         """
         self.comparar_temperaturas()
         self.cargar_bd()

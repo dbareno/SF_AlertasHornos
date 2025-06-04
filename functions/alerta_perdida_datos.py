@@ -13,14 +13,41 @@ warnings.filterwarnings("ignore")
 log_manager = LogManager()  # Instancia de LogManager para registrar errores
 
 """
-Esta clase tiene como objetivo analizar todas las bases de datos relacionadas con los hornos y encontrar pérdidas de datos
-cada hora, para retornarlo como alerta mediante correo, mensaje, en mongo y sql para gestión en powerBI con powerAPP
+AuditorPerdidaDatos
+
+Clase encargada de detectar pérdidas de datos en registros de temperatura de hornos.
+Evalúa la continuidad horaria de las señales provenientes de distintas zonas y etapas del horno,
+identificando ausencias de datos al inicio, al final o durante la hora más reciente.
+
+Soporta análisis para diferentes hornos como H1, H2, H10, S1, S2 y S3. Emite alertas cuando se detectan
+anomalías en la frecuencia esperada de los registros.
+
+Alertas generadas:
+- Correo electrónico con detalles tabulados.
+- Registro de la alerta en MongoDB y en SQL para gestión posterior desde Power BI / PowerApps.
+- Mensaje de WhatsApp con resumen ejecutivo.
+
+Uso simple:
+    auditor = AuditorPerdidaDatos(horno="H1")
+    auditor.ejecutar()
 """
 
 
 class AuditorPerdidaDatos:
 
     def __init__(self, horno):
+
+        """
+        Inicializa el auditor para un horno específico.
+
+        Parámetros:
+        - horno (str): Identificador del horno ('H1', 'H2', 'H10', 'S1', 'S2', 'S3').
+
+        Comportamiento:
+        - Establece el intervalo de análisis como la última hora cerrada.
+        - Define un query que une todas las tablas de temperatura relevantes para el horno.
+        - Prepara un contenedor para almacenar los resultados de auditoría.
+        """
         # calcula el tiempo de inicio como la hora cerrada anterior
         now = datetime.now().replace(minute=0, second=0, microsecond=0)
         self.start_time = now - timedelta(hours=1)
@@ -253,6 +280,18 @@ class AuditorPerdidaDatos:
 
     def alerta_individual(self):
 
+        """
+        Ejecuta el análisis de continuidad horaria para cada tabla de temperatura del horno.
+
+        Casos detectados:
+        - Inicio incompleto: si no hay datos al comienzo del intervalo.
+        - Final incompleto: si no hay datos cerca del fin del intervalo.
+        - Saltos intermedios: si hay huecos entre registros mayores a 5 minutos.
+
+        Resultado:
+        - Se almacena un DataFrame `self.df_resultados` con las pérdidas detectadas.
+        """
+
         # consultar los datos desde la base de datos usando el query definido
         df_tiempos = SqlUtilities.get_database_mtto(self.query)
 
@@ -319,6 +358,9 @@ class AuditorPerdidaDatos:
         self.df_resultados = pd.DataFrame(self.resultados)
 
     def generar_alerta_agrupada_mongo(self):
+        """
+        Se encarga de unificar la alerta para crear solo un id en mongo
+        """
         if not self.df_resultados.empty:
             self_mongo = MongoConnector()
             coleccion_alerta = self_mongo.db["AlertasSalidaHornos"]
@@ -373,6 +415,12 @@ class AuditorPerdidaDatos:
             print(f"Sin perdida de datos en {self.horno}")
 
     def obtener_id_mongo_alerta(self):
+        """
+        Obtiene el último ID de alerta insertado en MongoDB para enlazarlo con la entrada SQL.
+
+        Retorna:
+        - str: `_id` del último documento que coincide con el sector de alerta.
+        """
 
         self_mongo = MongoConnector()
         coleccion_alerta = self_mongo.db["AlertasSalidaHornos"]
@@ -385,6 +433,13 @@ class AuditorPerdidaDatos:
         return id_alerta
 
     def enviar_email(self):
+        """
+        Envía un correo electrónico a los responsables si se detectan pérdidas de datos.
+
+        Incluye:
+        - Lista tabulada de pérdidas por zona.
+        - Título y asunto informativo con nombre del horno.
+        """
         if not self.df_resultados.empty:
             head = f"Alerta Pérdida datos HORNO {self.horno} - AGP sGlass"
             subject = f"SmartFactory HORNO {self.horno} - Pérdida datos"
@@ -400,6 +455,13 @@ class AuditorPerdidaDatos:
             )
     
     def enviar_whatsapp(self):
+        """
+        Envía una notificación por WhatsApp a un grupo definido si existen pérdidas de datos.
+
+        Mensaje:
+        - Encabezado con alerta de pérdida.
+        - Listado por zona/tabla con duración de pérdida.
+        """
         if self.df_resultados.empty:
             return
 
@@ -419,6 +481,16 @@ class AuditorPerdidaDatos:
         bot.enviar_mensaje(mensaje)
 
     def ejecutar(self):
+        """
+        Ejecuta el flujo completo del auditor:
+
+        1. Evalúa pérdidas de datos en el intervalo reciente.
+        2. Envía correo a supervisores.
+        3. Registra la alerta en MongoDB y SQL.
+        4. Envía resumen por WhatsApp.
+
+        Este método debe llamarse una vez por hora para mantener la vigilancia activa.
+        """
         self.alerta_individual()
         self.enviar_email()
         self.generar_alerta_agrupada_mongo()
