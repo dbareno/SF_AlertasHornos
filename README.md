@@ -33,6 +33,7 @@ pip install -r requirements.txt
 
 Crear o importar los archivos `.env` en la raíz con la siguiente estructura de forma individual y cargarlos a una carpeta en la raiz llamada data_loader:
 Reemplazar DB por las conexiones mostradas en functions/sql_utilities:
+```paths
 _ENV_PATHS = {
         "COM":   os.path.join(os.path.dirname(__file__), "..", "data_loader", "comercial.env"),
         "CAL":   os.path.join(os.path.dirname(__file__), "..", "data_loader", "calendario.env"),
@@ -41,7 +42,9 @@ _ENV_PATHS = {
         "MTTO":  os.path.join(os.path.dirname(__file__), "..", "data_loader", "mantenimiento.env"),
         "SFPRV": os.path.join(os.path.dirname(__file__), "..", "data_loader", "sf_prv.env"),
     }
+```
 Para mongo solicitar el host la database y la collection a SmartFactory
+
 
 ```env
 # SQL
