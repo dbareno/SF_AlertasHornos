@@ -191,7 +191,13 @@ class AuditorTemperaturaCurvado:
         head = f"Alerta Temperatura Curvado {self.horno}"
         subject = f"SmartFactory Alerta Temperatura Curvado {self.horno}"
         description = f"Se detectó un exceso de temperatura en el {self.horno}:"
-        emails = ["dbareno@agpglass.com", "jcmartinez@agpglass.com"]  # Lista de destinatarios
+        emails = [
+                    "dbareno@agpglass.com",
+                    "jcmartinez@agpglass.com",
+                    "sbarreto@agpglass.com",
+                    "iguerra@agpglass.com",
+                    "lcantillo@agpglass.com"
+                ]
 
         # Envía correo con tabla de datos
         SendEmail.mail_supervisor(self.df_email, head, subject, description, emails)

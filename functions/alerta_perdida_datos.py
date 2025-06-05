@@ -445,11 +445,12 @@ class AuditorPerdidaDatos:
             subject = f"SmartFactory HORNO {self.horno} - Pérdida datos"
             description = f"Se encontraron las siguientes pérdidas de datos en el horno {self.horno} durante la ultima hora:"
             emails = [
-                "dbareno@agpglass.com",
-                "jcmartinez@agpglass.com",
-                "iguerra@agpglass.com",
-                "lcantillo@agpglass.com"
-            ]
+                    "dbareno@agpglass.com",
+                    "jcmartinez@agpglass.com",
+                    "sbarreto@agpglass.com",
+                    "iguerra@agpglass.com",
+                    "lcantillo@agpglass.com"
+                ]
             SendEmail.mail_supervisor(
                 self.df_resultados, head, subject, description, emails
             )
