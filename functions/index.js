@@ -26,12 +26,12 @@ client.on('qr', (qr) => {
 });
 
 client.on('ready', () => {
-    console.log('✅ Cliente de WhatsApp listo');
+    console.log('Cliente de WhatsApp listo');
 });
 
 client.initialize();
 
-// 🔄 Endpoint para enviar a grupo o número individual
+// Endpoint para enviar a grupo o número individual
 app.post('/api/mensaje', async (req, res) => {
     const { grupo, numero, mensaje } = req.body;
 
@@ -41,27 +41,27 @@ app.post('/api/mensaje', async (req, res) => {
             const targetGroup = chats.find(chat => chat.isGroup && chat.name === grupo);
 
             if (!targetGroup) {
-                return res.status(404).send(`❌ Grupo '${grupo}' no encontrado`);
+                return res.status(404).send(`Grupo '${grupo}' no encontrado`);
             }
 
             await client.sendMessage(targetGroup.id._serialized, mensaje);
-            return res.send('✅ Mensaje enviado al grupo');
+            return res.send('Mensaje enviado al grupo');
         }
 
         if (numero) {
             const numeroFormateado = numero.includes('@c.us') ? numero : `${numero}@c.us`;
             await client.sendMessage(numeroFormateado, mensaje);
-            return res.send('✅ Mensaje enviado al número');
+            return res.send('Mensaje enviado al número');
         }
 
-        return res.status(400).send("❌ Debes especificar 'grupo' o 'numero' en el cuerpo del POST");
+        return res.status(400).send("Debes especificar 'grupo' o 'numero' en el cuerpo del POST");
 
     } catch (error) {
-        console.error('❌ Error al enviar mensaje:', error);
-        return res.status(500).send('❌ Error interno del servidor');
+        console.error('Error al enviar mensaje:', error);
+        return res.status(500).send('Error interno del servidor');
     }
 });
 
 app.listen(port, () => {
-    console.log(`🚀 Servidor escuchando en http://localhost:${port}`);
+    console.log(`Servidor escuchando en http://localhost:${port}`);
 });
