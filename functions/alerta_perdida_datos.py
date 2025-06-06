@@ -382,7 +382,7 @@ class AuditorPerdidaDatos:
             dict_alerta_perdida_datos = {
                 "Sector": f"{self.horno}",
                 "Variable": "Temperatura",
-                "Anomalia": "Pérdida de datos",
+                "Anomalia": "Perdida de datos",
                 "Descripcion": f"Zonas: {zonas_string} con pérdida de datos por un total de {duracion_total_min} minutos",
                 "Estado": "Activa",
                 "Atendida": False,
@@ -402,7 +402,7 @@ class AuditorPerdidaDatos:
                                         VALUES
                                             ('{self.horno}',
                                             'Temperatura',
-                                            'Pérdida de datos',
+                                            'Perdida de datos',
                                             'Zonas: {zonas_string} con pérdida de datos por un total de {duracion_total_min} minutos',
                                             'Activa',
                                             0,
