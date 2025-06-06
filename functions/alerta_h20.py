@@ -112,10 +112,12 @@ class AuditorPruebasAgua:
             subject = "SmartFactory H2O ALERTA"
             description = "Se encontraron los siguientes parabrisas de Toyota Land Cruiser que no tienen medición reportada en la powerapp de pruebas de agua - H2O:"
             emails = [
-                "dbareno@agpglass.com",
-                "jcmartinez@agpglass.com",
-                "lcantillo@agpglass.com"
-            ]
+                    "dbareno@agpglass.com",
+                    "jcmartinez@agpglass.com",
+                    "sbarreto@agpglass.com",
+                    "iguerra@agpglass.com",
+                    "lcantillo@agpglass.com"
+                ]
             SendEmail.mail_supervisor(
                 self.df_requeridos_h2o, head, subject, description, emails
             )
