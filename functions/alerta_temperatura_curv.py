@@ -214,7 +214,7 @@ class AuditorTemperaturaCurvado:
         header = (
             f"⚠️ ALERTA Temperatura Curvado {self.horno} - {self.anomalia}\n\n"
             f"Setpoint: {self.temp_setpoint}°C  Real: {self.temp_control}°C\n"
-            "La diferencia excede 15°C en exceso de temperatura."
+            "La diferencia excede en 15°C de temperatura."
         )
         bot = BotWhatsapp(grupo="Alertas Hornos")
         bot.enviar_mensaje(header)
@@ -227,6 +227,6 @@ class AuditorTemperaturaCurvado:
         3. Notifica por correo y por WhatsApp.
         """
         self.comparar_temperaturas()
-        self.cargar_bd()
+        #self.cargar_bd()
         self.enviar_email()
-        self.enviar_whatsapp()
+        #self.enviar_whatsapp()
