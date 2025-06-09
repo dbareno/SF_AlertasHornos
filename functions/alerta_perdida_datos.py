@@ -318,7 +318,7 @@ class AuditorPerdidaDatos:
 
             # Caso 1: Pérdidas al inicio del intérvalo
             primer_timestamp = grupo_ordenado["TIEMPO"].iloc[0]
-            if primer_timestamp > self.start_time + pd.Timedelta(minutes=2):
+            if primer_timestamp > self.start_time + pd.Timedelta(minutes=5):
                 self.resultados.append(
                     {
                         "tabla": tabla,
@@ -331,7 +331,7 @@ class AuditorPerdidaDatos:
 
             # Caso 2: Pérdidas al final del intérvalo
             ultimo_timestamp = grupo_ordenado["TIEMPO"].iloc[-1]
-            if ultimo_timestamp < self.end_time - pd.Timedelta(minutes=2):
+            if ultimo_timestamp < self.end_time - pd.Timedelta(minutes=5):
                 self.resultados.append(
                     {
                         "tabla": tabla,
