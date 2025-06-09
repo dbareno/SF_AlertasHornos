@@ -35,82 +35,83 @@ class AuditorTemperaturaCurvado:
     @log_manager.log_errors(sector='Auditor Temperaturas Curvado')
     def __init__(self, horno):
         """
-        Inicializa la clase seleccionando el horno (H1 o H2) y definiendo consultas SQL
-        para obtener las últimas mediciones de temperatura.
-
-        Args:
-            horno (str): Identificador del horno. Debe ser "H1" o "H2".
+        Inicializa la clase seleccionando el horno (H1 o H2), define las consultas SQL de ventana de tiempo.
         """
+        ventana_min = 20 #para traer esa cantidad de datos (minutos desde la bd)
+
         if horno == "H1":
-            horno_set = "H1_Temp_setpoint_Curvado"
-            horno_control = "H1_Temp_control_Curvado"
+            tabla_setpoint = "H1_Temp_setpoint_Curvado"
+            tabla_control = "H1_Temp_control_Curvado"
+            divisor = 10
             self.horno = "H1"
-            divisor = 10 #Datos vienen en decenas de grados
 
         elif horno == "H2":
-            horno_set = "Hornos_2_Curvado_TemperaturaSetpoint"
-            horno_control = "Hornos_2_Curvado_TemperaturaControl"
+            tabla_setpoint = "Hornos_2_Curvado_TemperaturaSetpoint"
+            tabla_control = "Hornos_2_Curvado_TemperaturaControl"
+            divisor = 1
             self.horno = "H2"
-            divisor = 1 #Datos ya vienen normalizados
 
-        #Consulta SQL para obtener el último setpoint
+        # Consulta SQL para obtener los últimos datos del setpoint
         self.query_set = f"""
-            SELECT TOP (1)
+            SELECT 
                 TIEMPO,
                 CAST(DATO/{divisor} AS float) AS DATO
-            FROM 
-                {horno_set}
-            ORDER BY 
-                TIEMPO DESC
+            FROM {tabla_setpoint}
+            WHERE TIEMPO >= DATEADD(minute, -{ventana_min}, GETDATE())
+            ORDER BY TIEMPO DESC
         """
 
-        #Consulta SQL para obtener el último valor real (control)
+        # Consulta SQL para obtener los últimos datos del valor real
         self.query_control = f"""
-            SELECT TOP (1)
+            SELECT 
                 TIEMPO,
                 CAST(DATO/{divisor} AS float) AS DATO
-            FROM 
-                {horno_control}
-            ORDER BY 
-                TIEMPO DESC
+            FROM {tabla_control}
+            WHERE TIEMPO >= DATEADD(minute, -{ventana_min}, GETDATE())
+            ORDER BY TIEMPO DESC
         """
+
 
     @log_manager.log_errors(sector='Auditor Temperaturas Curvado')
     def comparar_temperaturas(self):
         """
-        Compara el último valor de setpoint con el valor real.
-        Si la diferencia es menor que -15°C (real > setpoint + 15), se genera una alerta de exceso de temperatura.
-        En ningún otro caso se genera alerta.
-        También construye un DataFrame con los datos para uso en email.
+        Compara el setpoint y control durante una ventana de tiempo.
+        Genera alerta si hay exceso persistente (≥ 15 datos con exceso de temperatura).
         """
+        datos_minimos_alerta = 15
 
-        #Obtener datos desde la base de datos
         df_setpoint = SqlUtilities.get_database_mtto(self.query_set)
         df_control = SqlUtilities.get_database_mtto(self.query_control)
 
-        #Extraer valores escalares de temperatura
-        self.temp_setpoint = df_setpoint["DATO"].iloc[0]
-        self.temp_control = df_control["DATO"].iloc[0]
+        if df_setpoint.empty or df_control.empty:
+            print("No hay suficientes datos para evaluar.")
+            self.alerta = False
+            return
 
-        #Calcular diferencia: setpoint - real
-        diferencia = self.temp_setpoint - self.temp_control
+        self.temp_setpoint = df_setpoint["DATO"].mean()
+        df_control["EXCESO"] = df_control["DATO"] > (self.temp_setpoint + 15)
+        cantidad_excesos = df_control["EXCESO"].sum()
 
-        #Determinar si hay alerta de exceso de temperatura
-        if diferencia < -15:
+        if cantidad_excesos >= datos_minimos_alerta:
+            self.temp_control = df_control["DATO"].mean()
             self.alerta = True
-            self.anomalia = "Exceso de temperatura"
+            self.anomalia = "Exceso de temperatura persistente"
         else:
             self.alerta = False
             print(f"Sin alertas en {self.horno}")
 
-        #Preparar el DataFrame para enviar por correo
-        df_setpoint_renamed = df_setpoint[["TIEMPO", "DATO"]].rename(
-            columns={"DATO": "SETPOINT"}
+        # Preparar DataFrame para reporte
+        df_setpoint = df_setpoint.rename(columns={"DATO": "SETPOINT"})
+        df_control = df_control.rename(columns={"DATO": "REAL"})
+        self.df_email = pd.merge_asof(
+            df_control.sort_values("TIEMPO"),
+            df_setpoint.sort_values("TIEMPO"),
+            on="TIEMPO",
+            direction="nearest",
+            tolerance=pd.Timedelta("1min")
         )
-        df_control_renamed = df_control[["DATO"]].rename(columns={"DATO": "REAL"})
 
-        #Concatena ambos valores en un solo DataFrame
-        self.df_email = pd.concat([df_setpoint_renamed, df_control_renamed], axis=1)
+
 
     @log_manager.log_errors(sector='Auditor Temperaturas Curvado')
     def cargar_bd(self):
