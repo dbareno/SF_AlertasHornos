@@ -87,14 +87,16 @@ def analizar_ciclos(start_time, end_time, horno):
     # df_curv = df_curv[df_curv['DATO'] >= 590]
     tiempo_curv = len(df_curv['TIEMPO'].values)
 
-    señales = df['tabla'].unique()
-    señales = pd.Series(señales)
-    
-
     #Filtrar solo la ruta térmica real de la pieza
     df_recortado  = recortar_ruta_pieza(df)
     df =  eliminar_solapamiento(df_recortado)
- 
+
+    señales = df['tabla'].unique()
+    señales = pd.Series(señales)
+
+    df_tiempos_zona = calcular_tiempos_cabina(df)
+    print("\nTiempos por zona:")
+    print(df_tiempos_zona)
 
     # Configurar gráfico
     fig, ax = configurar_grafico(horno)
@@ -113,10 +115,6 @@ def analizar_ciclos(start_time, end_time, horno):
         min_peaks, max_peaks = detectar_picos(signal)
         picos = procesar_picos(grupo, min_peaks, max_peaks)
         
-        """
-        Aquí modificar para hacer el tratamiento de la info
-        """
-
         # Calcular estadísticas de ciclos
         ciclos_completos = picos[picos['Delta_Tiempo'] > 50]
         ciclos[señal] = {
@@ -459,58 +457,83 @@ def eliminar_solapamiento(df_recortado: pd.DataFrame) -> pd.DataFrame:
 
     return df_final
 
-def unir_e_interpolar(df, freq='1T'):
+def calcular_tiempos_cabina(df, margen_min=10):
     """
-    Dado un DataFrame con al menos las columnas 'TIEMPO' (datetime) y 'DATO' (numérico),
-    devuelve un nuevo DataFrame cuya columna 'DATO' está totalmente
-    interpolada en un índice de tiempo uniforme desde el mínimo hasta el máximo de 'TIEMPO'.
-
-    - df: DataFrame que ya no tiene solapamientos. Columnas mínimas:
-        • 'TIEMPO' (datetime)
-        • 'DATO'    (numérico)
-        • (opcional) 'tabla' — si la quieres conservar, se forward-fill para no romper el grupo.
-
-    - freq: frecuencia de muestreo. '1T' = cada minuto, '30S' = cada 30 segundos, etc.
-
-    Retorna un DataFrame con columnas:
-      • 'TIEMPO'  — cada punto de tiempo uniforme
-      • 'DATO'    — valores interpolados linealmente
-      • (opcional) 'tabla' — rellenada hacia adelante (ffill) para poder colorear por zona si quieres
+    Calcula el inicio y fin corregido de cada cabina, ajustando con el fin/inicio
+    de zonas adyacentes cuando hay huecos grandes.
     """
-    # 1) Asegurarnos de que TIEMPO es datetime y ordenar
-    df2 = df.copy()
-    df2['TIEMPO'] = pd.to_datetime(df2['TIEMPO'])
-    df2 = df2.sort_values('TIEMPO').reset_index(drop=True)
+    zonas = ['PC1', 'PC2', 'PC3', 'Curvado', 'E1', 'E2', 'E3']
+    df = df.copy()
+    df['TIEMPO'] = pd.to_datetime(df['TIEMPO'])
+    df = df.sort_values('TIEMPO')
 
-    # 2) Lo convertimos a un DataFrame con índice TIEMPO
-    #    Si tienes la columna 'tabla', la dejamos para forward-fill más abajo.
-    columnas_para_index = ['DATO']
-    if 'tabla' in df2.columns:
-        columnas_para_index.append('tabla')
-    df2 = df2.set_index('TIEMPO')
+    resumen = []
 
-    # 3) Generamos un índice de tiempo uniforme que vaya desde el primer timestamp 
-    #    hasta el último timestamp de df2, con paso = freq.
-    idx_uniforme = pd.date_range(start=df2.index.min(),
-                                 end=df2.index.max(),
-                                 freq=freq)
+    zona_tiempos = {}
+    for zona in zonas:
+        df_zona = df[df['tabla'].str.contains(zona, case=False)].copy()
+        if df_zona.empty:
+            zona_tiempos[zona] = (None, None)
+        else:
+            t_inicio = df_zona['TIEMPO'].min()
+            t_fin = df_zona['TIEMPO'].max()
+            zona_tiempos[zona] = (t_inicio, t_fin)
 
-    # 4) Reindexamos: de este modo introducimos NaN en los huecos
-    df_reindexed = df2.reindex(idx_uniforme)
+    for i, zona in enumerate(zonas):
+        t_ini_real, t_fin_real = zona_tiempos[zona]
 
-    # 5) Interpolamos 'DATO' en todos esos huecos (método 'time' hace interpolación lineal según el datetime)
-    df_reindexed['DATO'] = df_reindexed['DATO'].interpolate(method='time')
+        if t_ini_real is None or t_fin_real is None:
+            resumen.append({
+                'Zona': zona,
+                'Inicio_real': None,
+                'Fin_real': None,
+                'Inicio_corr': None,
+                'Fin_corr': None,
+                'Duracion_corr_min': None
+            })
+            continue
 
-    # 6) Si existe columna 'tabla', hacemos forward-fill para llevar la etiqueta de la zona 
-    #    (así sigue clasificado a qué etapa pertenece cada tramo)
-    if 'tabla' in df_reindexed.columns:
-        df_reindexed['tabla'] = df_reindexed['tabla'].ffill()
+        # Ajustar inicio
+        if i > 0:
+            _, fin_anterior = zona_tiempos[zonas[i - 1]]
+            if fin_anterior:
+                delta_inicio = (t_ini_real - fin_anterior).total_seconds() / 60
+                if delta_inicio > margen_min:
+                    t_ini_corr = fin_anterior + timedelta(minutes=margen_min)
+                else:
+                    t_ini_corr = t_ini_real
+            else:
+                t_ini_corr = t_ini_real
+        else:
+            t_ini_corr = t_ini_real
 
-    # 7) Finalmente devolvemos un DataFrame con TIEMPO como columna de nuevo
-    df_continuo = (df_reindexed
-                   .reset_index()
-                   .rename(columns={'index': 'TIEMPO'}))
-    return df_continuo
+        # Ajustar fin
+        if i < len(zonas) - 1:
+            ini_siguiente, _ = zona_tiempos[zonas[i + 1]]
+            if ini_siguiente:
+                delta_fin = (ini_siguiente - t_fin_real).total_seconds() / 60
+                if delta_fin > margen_min:
+                    t_fin_corr = ini_siguiente - timedelta(minutes=margen_min)
+                else:
+                    t_fin_corr = t_fin_real
+            else:
+                t_fin_corr = t_fin_real
+        else:
+            t_fin_corr = t_fin_real
+
+        dur_corr_min = (t_fin_corr - t_ini_corr).total_seconds() / 60
+
+        resumen.append({
+            'Zona': zona,
+            'Inicio_real': t_ini_real,
+            'Fin_real': t_fin_real,
+            'Inicio_corr': t_ini_corr,
+            'Fin_corr': t_fin_corr,
+            'Duracion_corr_min': round(dur_corr_min, 1)
+        })
+
+    return pd.DataFrame(resumen)
+
 
 data_df = pd.DataFrame({
     'HORNO': ['01-HCV002', '01-HCV002', '01-HCV002'],
