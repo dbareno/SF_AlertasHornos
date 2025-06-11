@@ -75,8 +75,9 @@ class AuditorTemperaturaCurvado:
     @log_manager.log_errors(sector='Auditor Temperaturas Curvado')
     def comparar_temperaturas(self):
         """
-        Compara el setpoint y control durante una ventana de tiempo.
-        Genera alerta si hay exceso persistente (≥ 15 datos con exceso de temperatura).
+        Detecta tramos donde el valor REAL supera al SETPOINT en al menos 10 grados
+        durante 15 datos consecutivos. Devuelve un DataFrame con los tiempos de inicio y fin
+        de esas secuencias.
         """
         datos_minimos_alerta = 15
 
@@ -86,30 +87,54 @@ class AuditorTemperaturaCurvado:
         if df_setpoint.empty or df_control.empty:
             print("No hay suficientes datos para evaluar.")
             self.alerta = False
-            return
+            return pd.DataFrame()
 
-        self.temp_setpoint = df_setpoint["DATO"].mean()
-        df_control["EXCESO"] = df_control["DATO"] > (self.temp_setpoint + 15)
-        cantidad_excesos = df_control["EXCESO"].sum()
+        # Asegurarse de que las columnas numéricas sean numéricas
+        df_setpoint["DATO"] = pd.to_numeric(df_setpoint["DATO"], errors="coerce")
+        df_control["DATO"] = pd.to_numeric(df_control["DATO"], errors="coerce")
 
-        if cantidad_excesos >= datos_minimos_alerta:
-            self.temp_control = df_control["DATO"].mean()
-            self.alerta = True
-            self.anomalia = "Exceso de temperatura persistente"
-        else:
-            self.alerta = False
-            print(f"Sin alertas en {self.horno}")
-
-        # Preparar DataFrame para reporte
         df_setpoint = df_setpoint.rename(columns={"DATO": "SETPOINT"})
         df_control = df_control.rename(columns={"DATO": "REAL"})
-        self.df_email = pd.merge_asof(
+
+        # Unir setpoint y control
+        df_comb = pd.merge_asof(
             df_control.sort_values("TIEMPO"),
             df_setpoint.sort_values("TIEMPO"),
             on="TIEMPO",
             direction="nearest",
             tolerance=pd.Timedelta("1min")
         )
+
+        # Comparar si REAL supera al SETPOINT en 10 o más grados
+        df_comb["EXCESO"] = df_comb["REAL"] > (df_comb["SETPOINT"] + 10)
+
+        # Identificar secuencias consecutivas de EXCESO = True
+        df_comb = df_comb.sort_values("TIEMPO").reset_index(drop=True)
+        df_comb["grupo"] = (df_comb["EXCESO"] != df_comb["EXCESO"].shift()).cumsum()
+
+        grupos_exceso = df_comb[df_comb["EXCESO"]].groupby("grupo")
+
+        intervalos = []
+        for _, grupo in grupos_exceso:
+            if len(grupo) >= datos_minimos_alerta:
+                inicio = grupo["TIEMPO"].iloc[0]
+                fin = grupo["TIEMPO"].iloc[-1]
+                intervalos.append({"Inicio": inicio, "Fin": fin})
+
+        df_intervalos = pd.DataFrame(intervalos)
+
+        # Guardar para posibles usos adicionales
+        self.df_email = df_intervalos
+        self.alerta = not df_intervalos.empty
+
+        if self.alerta:
+            self.temp_control = df_comb["REAL"].mean()
+            self.temp_setpoint = df_comb["SETPOINT"].mean()
+            self.anomalia = "Exceso de temperatura persistente (≥15 lecturas consecutivas con +10°C)"
+
+        print(f"Intervalos detectados:\n{df_intervalos}")
+        return df_intervalos
+
 
 
 
