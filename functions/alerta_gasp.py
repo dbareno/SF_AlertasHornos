@@ -367,7 +367,6 @@ class AuditorEsfuerzos:
                     "dbareno@agpglass.com",
                     "jcmartinez@agpglass.com",
                     "sbarreto@agpglass.com",
-                    "krobles@agpglass.com",
                     "iguerra@agpglass.com",
                     "lcantillo@agpglass.com"
                 ]

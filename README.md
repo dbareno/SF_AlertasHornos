@@ -52,7 +52,7 @@ DB_USER=usuario
 DB_PASSWORD=clave
 DB_SERVER=servidor
 DB_NAME=nombreBD
-DB_DRIVER=ODBC Driver 17 for SQL Server
+DB_DRIVER="SQL Server"
 
 # Mongo
 MONGO_HOST=ip:puerto
