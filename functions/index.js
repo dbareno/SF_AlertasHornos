@@ -1,16 +1,14 @@
-//inicializar en consola usando npm init -y
-//luego en consola npm install express whatsapp-web.js qrcode-terminal
-//luego usar node (ruta_relativa)/index.js para inicializar el servicio
-//Escanear codigo de whatsapp.
-
 const express = require('express');
 const { Client, LocalAuth } = require('whatsapp-web.js');
 const qrcode = require('qrcode-terminal');
+const fs = require('fs');
+const path = require('path');
 
 const app = express();
 const port = 3000;
-
 app.use(express.json());
+
+let clientReady = false;
 
 const client = new Client({
     authStrategy: new LocalAuth(),
@@ -26,13 +24,17 @@ client.on('qr', (qr) => {
 });
 
 client.on('ready', () => {
-    console.log('Cliente de WhatsApp listo');
+    console.log(`[${new Date().toLocaleString()}] Cliente de WhatsApp listo ✅`);
+    clientReady = true;
 });
 
 client.initialize();
 
-// Endpoint para enviar a grupo o número individual
 app.post('/api/mensaje', async (req, res) => {
+    if (!clientReady) {
+        return res.status(503).send('Cliente de WhatsApp aún no está listo, intenta nuevamente en unos segundos.');
+    }
+
     const { grupo, numero, mensaje } = req.body;
 
     try {
@@ -49,7 +51,8 @@ app.post('/api/mensaje', async (req, res) => {
         }
 
         if (numero) {
-            const numeroFormateado = numero.includes('@c.us') ? numero : `${numero}@c.us`;
+            const numeroLimpio = numero.replace(/\D/g, '');
+            const numeroFormateado = `${numeroLimpio}@c.us`;
             await client.sendMessage(numeroFormateado, mensaje);
             return res.send('Mensaje enviado al número');
         }
@@ -62,6 +65,17 @@ app.post('/api/mensaje', async (req, res) => {
     }
 });
 
+app.post('/api/reset-session', async (req, res) => {
+    try {
+        const authPath = path.join(__dirname, '.wwebjs_auth');
+        fs.rmSync(authPath, { recursive: true, force: true });
+        res.send('Sesión de WhatsApp eliminada. Reinicia el servidor para escanear nuevamente.');
+    } catch (error) {
+        console.error('Error al eliminar sesión:', error);
+        res.status(500).send('Error al eliminar sesión.');
+    }
+});
+
 app.listen(port, () => {
-    console.log(`Servidor escuchando en http://localhost:${port}`);
+    console.log(`[${new Date().toLocaleString()}] Servidor escuchando en http://localhost:${port}`);
 });
