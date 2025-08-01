@@ -118,6 +118,8 @@ class AuditorEsfuerzos:
 
         # 3.Filtrar SALH sin base
         df_sin_base = df_historico[~df_historico["ZFER"].isin(zfer_con_base)]
+        #Si quieremos todas las piezas independientemente si tienen base o no, descomentar la siguiente línea
+        df_sin_base = df_historico.copy()
 
         # 4.Traer solo los que tienen caja
         df_caja = SqlUtilities.get_database_sf(self.query_caja)
@@ -160,6 +162,8 @@ class AuditorEsfuerzos:
 
         # 3.Filtrar SALH sin base
         df_sin_base = df_salh[~df_salh["ZFER"].isin(zfer_con_base)]
+        #Si quieremos todas las piezas independientemente si tienen base o no, descomentar la siguiente línea
+        df_sin_base = df_salh.copy()
 
         # 4.Traer solo los que tienen caja
         df_caja = SqlUtilities.get_database_sf(self.query_caja)
@@ -300,7 +304,7 @@ class AuditorEsfuerzos:
                     ('Salida Hornos',
                     'Tensión Superficial',
                     'Medición insuficiente',
-                    'Se midió un {porcentaje:.1%} de piezas el día anterior, se esperaba un 80%',
+                    'Se midió un {porcentaje:.1%} de piezas el día anterior, se esperaba un 20%',
                     'Activa',
                     0,
                     '{fecha_str}',
@@ -408,7 +412,7 @@ class AuditorEsfuerzos:
                 return
             porcentaje= self.calcular_porcentaje_medicion()
             mensaje = f"""⚠️ ALERTA GASP: Medición insuficiente (día anterior)\n\n
-            Se esperaba una medición del 20%, se midió un {porcentaje:.2%}"""
+            Se esperaba una medición del 100%, se midió un {porcentaje:.2%}""" #20%
 
             bot = BotWhatsapp(grupo="Alertas Hornos") 
             bot.enviar_mensaje(mensaje)
@@ -420,7 +424,7 @@ class AuditorEsfuerzos:
         - 'medicion_insuficiente': evalúa día anterior
         """
         self.comparar_ZFER_sin_base()
-        self.comparar_zfer_medidos()
+        print(self.comparar_zfer_medidos())
         self.historico_sin_base()
 
         if self.tipo_alerta == "sin_medicion":
@@ -435,7 +439,7 @@ class AuditorEsfuerzos:
             
         elif self.tipo_alerta == "medicion_insuficiente":
             porcentaje = self.calcular_porcentaje_medicion()
-            if porcentaje >= 0.2:
+            if porcentaje >= 1: #0.2
                 print(f"Porcentaje de medición suficiente ({porcentaje:.2%}).")
                 return  #No envía alerta
             else:
