@@ -26,10 +26,16 @@ class AuditorPruebasAgua:
                         TCAL_CALENDARIO_COLOMBIA_DIRECT
                     WHERE 
                         KeyModel IN ('SALH', 'RECORTE', 'PULMAN', 'PREENSA')
-                        AND AbrvPieza in ('PBS','WS')
-                        AND Vehiculo LIKE '%LAND CRUISER%'
+                        AND NivelAGP > 7
                 """
-
+        self.query_boro = """
+                            SELECT 
+                                Orden
+                            FROM 
+                                SF_TiemposMecanizado
+                            WHERE 
+                                Material LIKE 'Z_VDAL%'
+                            """
         self.query_h2o_medidos = """
                                 SELECT 
                                     Orden 
@@ -40,17 +46,28 @@ class AuditorPruebasAgua:
                                 """
 
     def comparar_zfer_medidos(self):
+        #Extraer piezas que requieren medición h20
         self.df_requeridos_h2o = SqlUtilities.get_database_cal(self.query_cal)
+        #Extraer las órdenes ya medidas
         df_medidos_h2o = SqlUtilities.get_database_sf(self.query_h2o_medidos)
-        df_medidos_h2o["Orden"] = df_medidos_h2o["Orden"].astype(str)
+        #Extraer ordenes con boro en su fórmula
+        df_pieza_con_boro = SqlUtilities.get_database_sf(self.query_boro)
+        #Asegurarse de que las columnas 'Orden' sean del mismo tipo
         self.df_requeridos_h2o["Orden"] = self.df_requeridos_h2o["Orden"].astype(str)
+        df_medidos_h2o["Orden"] = df_medidos_h2o["Orden"].astype(str)
+        df_pieza_con_boro["Orden"] = df_pieza_con_boro["Orden"].astype(str)
 
-        # Lista de órdenes ya medidas
+        #Limpiar y crear lista de órdenes ya medidas
         ordenes_medidas = df_medidos_h2o["Orden"].dropna().tolist()
 
-        # Filtra: conserva solo órdenes que NO estén medidas
+        #Filtra: conserva solo órdenes que NO estén medidas
         self.df_requeridos_h2o = self.df_requeridos_h2o[
             ~self.df_requeridos_h2o["Orden"].isin(ordenes_medidas)
+        ]
+
+        #Filtra para solo evaluar piezas con boro
+        self.df_requeridos_h2o = self.df_requeridos_h2o[
+            self.df_requeridos_h2o["Orden"].isin(df_pieza_con_boro["Orden"])
         ]
 
         return self.df_requeridos_h2o
@@ -145,7 +162,7 @@ class AuditorPruebasAgua:
         self.comparar_zfer_medidos()
         self.enviar_email()
         self.enviar_whatsapp()
-        self.cargar_bd()
+        #self.cargar_bd()
 
 
 
