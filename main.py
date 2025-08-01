@@ -68,7 +68,10 @@ def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
     elif opcion == 'AGUABB':
         auditor_blindado = AuditorPruebasAguaBlindado()
         auditor_blindado.ejecutar_blindado()
-
+    
+    elif opcion == 'piezas_gasp':
+        piezas_gasp = BuscadorPiezasGASP()
+        piezas_gasp.ejecutar_buscador_piezas_gasp()     
 
 
 if __name__ == "__main__":
