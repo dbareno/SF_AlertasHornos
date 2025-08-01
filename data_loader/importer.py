@@ -5,3 +5,5 @@ from functions.alerta_negativos_gasp import AuditorValoresEsfuerzos
 from functions.alerta_perdida_datos import AuditorPerdidaDatos
 from functions.actualizador_alertas_activas import ActualizadorAlertas
 import sys
+
+from functions.buscador_piezas_gasp import BuscadorPiezasGASP
