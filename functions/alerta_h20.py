@@ -26,7 +26,8 @@ class AuditorPruebasAgua:
                         TCAL_CALENDARIO_COLOMBIA_DIRECT
                     WHERE 
                         KeyModel IN ('SALH', 'RECORTE', 'PULMAN', 'PREENSA')
-                        AND NivelAGP > 7
+                        AND NivelAGP <> 'NO AP'
+                        AND NivelAGP > 6
                 """
         self.query_boro = """
                             SELECT 
@@ -42,7 +43,7 @@ class AuditorPruebasAgua:
                                 FROM 
                                     SF_Pruebas_Agua
                                 WHERE 
-                                    [Date] >= DATEADD(DAY, -2, CAST(GETDATE() AS DATE))
+                                    [Date] >= DATEADD(DAY, -5, CAST(GETDATE() AS DATE))
                                 """
 
     def comparar_zfer_medidos(self):
@@ -127,7 +128,7 @@ class AuditorPruebasAgua:
         if not self.df_requeridos_h2o.empty:
             head = "Alerta H2O - AGP sGlass"
             subject = "SmartFactory H2O ALERTA"
-            description = "Se encontraron los siguientes parabrisas de Toyota Land Cruiser que no tienen medición reportada en la powerapp de pruebas de agua - H2O:"
+            description = "Se encontraron las siguientes piezas que no tienen medición reportada en la powerapp de pruebas de agua - H2O:"
             emails = [
                     "dbareno@agpglass.com",
                     "jcmartinez@agpglass.com",
@@ -144,7 +145,7 @@ class AuditorPruebasAgua:
         if self.df_requeridos_h2o.empty:
             return
 
-        header = "⚠️ ALERTA H2O: Parabrisas sin registro de agua\n\n"
+        header = "⚠️ ALERTA H2O: Piezas sin registro de agua\n\n"
         lines = []
         # Asume que df_requeridos_h2o ya tiene columnas Orden, KeyModel y Vehiculo
         for _, row in self.df_requeridos_h2o.iterrows():
