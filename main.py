@@ -71,7 +71,12 @@ def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
     
     elif opcion == 'piezas_gasp':
         piezas_gasp = BuscadorPiezasGASP()
-        piezas_gasp.ejecutar_buscador_piezas_gasp()     
+        piezas_gasp.ejecutar_buscador_piezas_gasp()
+
+    elif opcion == 'alerta_temperatura':
+        alerta_temp = CicloTermicoAlertas()
+        alerta_temp.ejecutar()
+        
 
 
 if __name__ == "__main__":
