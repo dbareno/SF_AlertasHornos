@@ -8,6 +8,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import numpy as np
 import os
+import re
 
 
 class CicloTermicoAlertas:
@@ -39,7 +40,7 @@ class CicloTermicoAlertas:
     
     def obtener_datos_sensores(self, start_time, end_time, horno):
         """Obtiene y preprocesa datos de sensores"""
-        
+        print("[INFO] Obteniendo datos de sensores...")
         query = queries_tab(start_time, end_time, horno)
         df = self.conexion_sql(query)
         df = df.replace(0, np.nan)
@@ -47,19 +48,23 @@ class CicloTermicoAlertas:
         df = df.infer_objects(copy=False)
         numeric_cols = df.select_dtypes(include=['number']).columns
         df[numeric_cols] = df[numeric_cols].interpolate(method='linear')
+        print("[DEBUG]", len(df), "registros obtenidos")
         return df
     
     @staticmethod
     def detectar_picos(signal):
         """Detecta picos mínimos y máximos en una señal"""
+        print("[INFO] Detectando picos en la señal")
         min_peaks, _ = find_peaks(-signal, distance=70, prominence=10)
         max_peaks, _ = find_peaks(signal, distance=70, prominence=10)
+        print(f"[DEBUG] Picos mínimos detectados: {len(min_peaks)}, Picos máximos detectados: {len(max_peaks)}")
         return min_peaks, max_peaks
     
     @staticmethod
     def procesar_picos(df, min_peaks, max_peaks):
         """Procesa y combina los picos detectados con cálculos de tiempo y gradiente"""
         # Crear DataFrame combinado de picos
+        print("[INFO] Procesando picos detectados")
         picos = pd.DataFrame({
             'Time': np.concatenate([df.iloc[min_peaks]['TIEMPO'].values,
                                    df.iloc[max_peaks]['TIEMPO'].values]),
@@ -77,12 +82,13 @@ class CicloTermicoAlertas:
         picos['Delta_Temperatura'] = picos['Valor_Pico'].diff()
         picos['Gradiente'] = (picos['Delta_Temperatura'] / picos['Delta_Tiempo']).round(2)
         picos['Hora'] = picos['Time'].dt.strftime('%H:%M')
-        
+        print(f"[DEBUG] Total picos procesados: {len(picos)}")
         return picos
     
     @staticmethod
     def configurar_grafico(horno):
         """Configura el gráfico base"""
+        print("[INFO] Configurando gráfico")
         fig, ax = plt.subplots(figsize=(12, 8))
         ax.set_title(f'Análisis de Ciclos Térmicos - {horno}', fontsize=14)
         ax.set_xlabel('Tiempo', fontsize=12)
@@ -92,80 +98,71 @@ class CicloTermicoAlertas:
     
     def detectar_desviaciones_setpoint(self, df, tolerancia=15):
         """
-        Detecta cuando las señales de Control se salen del rango de tolerancia respecto al Setpoint
-        
-        :param df: DataFrame con los datos
-        :param tolerancia: Tolerancia en grados (default ±15)
-        :return: DataFrame con las desviaciones detectadas
+        Detecta cuando las señales de Control se salen del rango de tolerancia respecto al Setpoint.
+        Empareja EXACTAMENTE <prefijo>_TemperaturaControl con <prefijo>_TemperaturaSetpoint.
         """
         desviaciones = []
-        
-        # Obtener señales de Control y Setpoint
-        señales_control = df[df['tabla'].str.contains('Control', case=False)]['tabla'].unique()
-        señales_setpoint = df[df['tabla'].str.contains('Setpoint', case=False)]['tabla'].unique()
-        
-        for señal_control in señales_control:
-            # Buscar la señal de setpoint correspondiente (mismo nombre pero con Setpoint)
-            base_name = señal_control.replace('Control', '').strip('_').strip()
-            señal_setpoint = None
-            
-            for sp in señales_setpoint:
-                if base_name in sp or any(part in sp for part in base_name.split('_') if part):
-                    señal_setpoint = sp
-                    break
-            
-            if señal_setpoint is None:
-                print(f"Advertencia: No se encontró señal Setpoint para {señal_control}")
-                continue
-            
-            # Obtener datos de control y setpoint
-            datos_control = df[df['tabla'] == señal_control].copy()
-            datos_setpoint = df[df['tabla'] == señal_setpoint].copy()
-            
+
+        # Extraer prefijo y tipo a partir de 'tabla'
+        extra = df['tabla'].str.extract(r'^(?P<prefijo>.+)_Temperatura(?P<tipo>Control|Setpoint)$', expand=True)
+        df_ext = df.copy()
+        df_ext[['prefijo','tipo']] = extra[['prefijo','tipo']]
+
+        # Quedarnos solo con filas que cumplen el patrón esperado
+        df_ext = df_ext.dropna(subset=['prefijo','tipo'])
+
+        # Prefijos que tienen ambas series (Control y Setpoint)
+        prefijos_validos = (
+            df_ext.groupby(['prefijo','tipo']).size()
+                .unstack(fill_value=0)
+        )
+        prefijos_validos = prefijos_validos[(prefijos_validos.get('Control',0)>0) & (prefijos_validos.get('Setpoint',0)>0)].index
+
+        for prefijo in prefijos_validos:
+            datos_control = df_ext[(df_ext['prefijo']==prefijo) & (df_ext['tipo']=='Control')].copy()
+            datos_setpoint = df_ext[(df_ext['prefijo']==prefijo) & (df_ext['tipo']=='Setpoint')].copy()
+
             if datos_control.empty or datos_setpoint.empty:
                 continue
-                
-            # Hacer merge por tiempo para comparar
+
+            # Tiempos a datetime
             datos_control['TIEMPO'] = pd.to_datetime(datos_control['TIEMPO'])
             datos_setpoint['TIEMPO'] = pd.to_datetime(datos_setpoint['TIEMPO'])
 
-            # eliminar datos menores a 150 del df
+            # Filtro de arranque / baja T (opcional, ya lo usabas)
             datos_control = datos_control[datos_control['DATO'] > 150]
             datos_setpoint = datos_setpoint[datos_setpoint['DATO'] > 150]
-            
-            # Interpolar setpoint a los mismos timestamps que control
-            merged_data = pd.merge_asof(
+            if datos_control.empty or datos_setpoint.empty:
+                continue
+
+            # Merge asof 1:1 en tiempos de control
+            merged = pd.merge_asof(
                 datos_control.sort_values('TIEMPO'),
-                datos_setpoint[['TIEMPO', 'DATO']].sort_values('TIEMPO'),
+                datos_setpoint[['TIEMPO','DATO']].sort_values('TIEMPO'),
                 on='TIEMPO',
-                suffixes=('_control', '_setpoint'),
+                suffixes=('_control','_setpoint'),
                 direction='nearest'
             )
-            
-            # Calcular límites y desviaciones
-            merged_data['limite_superior'] = merged_data['DATO_setpoint'] + tolerancia
-            merged_data['limite_inferior'] = merged_data['DATO_setpoint'] - tolerancia
-            merged_data['desviacion'] = merged_data['DATO_control'] - merged_data['DATO_setpoint']
-            
-            # Detectar puntos fuera de rango
-            fuera_rango = merged_data[
-                (merged_data['DATO_control'] > merged_data['limite_superior']) |
-                (merged_data['DATO_control'] < merged_data['limite_inferior'])
+
+            # Cálculo de límites y desviaciones
+            merged['limite_superior'] = merged['DATO_setpoint'] + tolerancia
+            merged['limite_inferior'] = merged['DATO_setpoint'] - tolerancia
+            merged['desviacion'] = merged['DATO_control'] - merged['DATO_setpoint']
+
+            fuera = merged[
+                (merged['DATO_control'] > merged['limite_superior']) |
+                (merged['DATO_control'] < merged['limite_inferior'])
             ].copy()
-            
-            if not fuera_rango.empty:
-                fuera_rango['señal_control'] = señal_control
-                fuera_rango['señal_setpoint'] = señal_setpoint
-                fuera_rango['tipo_alerta'] = np.where(
-                    fuera_rango['DATO_control'] > fuera_rango['limite_superior'],
-                    'SUPERIOR', 'INFERIOR'
+
+            if not fuera.empty:
+                fuera['señal_control']  = f"{prefijo}_TemperaturaControl"
+                fuera['señal_setpoint'] = f"{prefijo}_TemperaturaSetpoint"
+                fuera['tipo_alerta'] = np.where(
+                    fuera['DATO_control'] > fuera['limite_superior'], 'SUPERIOR', 'INFERIOR'
                 )
-                desviaciones.append(fuera_rango)
-        
-        if desviaciones:
-            return pd.concat(desviaciones, ignore_index=True)
-        else:
-            return pd.DataFrame()
+                desviaciones.append(fuera)
+
+        return pd.concat(desviaciones, ignore_index=True) if desviaciones else pd.DataFrame()
     
     def plotear_alertas_desviaciones(self, ax, desviaciones_df, tiempo_control, datos_control, señal_control):
         """
@@ -239,7 +236,7 @@ class CicloTermicoAlertas:
         # Obtener y preparar datos
         df = self.obtener_datos_sensores(start_time, end_time, horno)
         # filtrado para zonas y techo por errores de alertas
-        df = df[df['tabla'].str.contains('Zona|Techo', case=False, na=False)]
+        #df = df[df['tabla'].str.contains('Zona|Techo', case=False, na=False)]
         
         # Detectar desviaciones antes de filtrar solo Control
         print("[INFO] Detectando desviaciones de Setpoint")
@@ -259,7 +256,7 @@ class CicloTermicoAlertas:
         
         señales = df_control['tabla'].unique()
         señales = pd.Series(señales)
-        print("[INFO] Señales de Control encontradas:", señales.tolist())
+        print("[DEBUG] Señales de Control encontradas:", señales.tolist())
         
         if self.filtro_cabinas is not None:
             # Filtrar señales según las cabinas especificadas
@@ -471,13 +468,13 @@ class CicloTermicoAlertas:
         """
         fmt = "%Y-%m-%d %H:%M:%S"
         fecha_actual = datetime.now().strftime(fmt)
-        fecha_inicio = (datetime.now() - timedelta(minutes=600)).strftime(fmt)
+        fecha_inicio = (datetime.now() - timedelta(minutes=420)).strftime(fmt)
 
         # --- Opción A: correr un horno directo y guardar sus anomalías ---
-        horno_unico = '01-HCS03'
+        horno_unico = '01-HCV002'
         ciclos, fig, horno_ret, desviaciones, reporte = self.analizar_ciclos(fecha_inicio, fecha_actual, horno_unico)
         # guardar anomalías del llamado directo (analizar_ciclos NO las guarda por sí solo)
-        self.guardar_anomalias(desviaciones, horno_unico)
+        #self.guardar_anomalias(desviaciones, horno_unico)
 
         """#Opción B: correr varios hornos con procesar_hornos ---
         #Construye el input_df con el/los hornos y la hora de inicio exacta en 'DateFormat'
