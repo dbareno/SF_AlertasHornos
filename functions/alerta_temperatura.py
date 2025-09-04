@@ -699,7 +699,7 @@ class CicloTermicoAlertas:
             last_mongo_id = self.obtener_id_mongo_alerta()
             fecha_str = t1.strftime("%Y-%m-%d %H:%M:%S")
             q = f"""
-                INSERT INTO SF_AlertasProceso_Activas_QAs
+                INSERT INTO SF_AlertasProceso_Activas
                     (Sector, Variable, Anomalia, Descripcion, Estado, Atendida, FechaCreacion, FechaCierre, MongoID)
                 VALUES
                     ('{self._sql_escape(horno)}',
