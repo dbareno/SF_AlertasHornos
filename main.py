@@ -75,8 +75,9 @@ def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
 
     elif opcion == 'alerta_temperatura':
         alerta_temp = CicloTermicoAlertas()
-        alerta_temp.ejecutar()
-        
+        #alerta_temp.ejecutar(modo_tiempo="delta", delta_minutos=420)
+        alerta_temp.ejecutar(modo_tiempo='turno')
+
 
 
 if __name__ == "__main__":
