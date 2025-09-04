@@ -1,4 +1,5 @@
 from functions.sql_utilities import SqlUtilities
+from functions.mongo_connector import MongoConnector
 from queries_VW_Sensores import queries_tab
 from sqlalchemy import create_engine, URL
 from datetime import datetime, timedelta
@@ -37,6 +38,79 @@ class CicloTermicoAlertas:
             query={"driver": self.cred['MTTO_DRIVER'], "TrustServerCertificate": "yes"}
         )
         return pd.read_sql(query, create_engine(connection_url))
+    
+    def obtener_timestamp_turno_actual(self):
+        ahora = datetime.now()  # Asume tz local (Colombia)
+        dia_semana = ahora.weekday()  # 0=Lunes ... 6=Domingo
+
+        if dia_semana == 0 and ahora.hour >= 21:
+            inicio_turno = ahora.replace(hour=21, minute=0, second=0, microsecond=0)
+            fin_turno = inicio_turno + timedelta(hours=8)
+        elif dia_semana in [1, 2, 3, 4, 5] and ahora.hour >= 20:
+            inicio_turno = ahora.replace(hour=20, minute=0, second=0, microsecond=0)
+            fin_turno = inicio_turno + timedelta(hours=9)
+        elif dia_semana == 0 and ahora >= ahora.replace(hour=5) and ahora < ahora.replace(hour=13):
+            inicio_turno = ahora.replace(hour=5, minute=0, second=0, microsecond=0)
+            fin_turno = inicio_turno + timedelta(hours=8)
+        elif dia_semana in [1, 2, 3, 4] and ahora >= ahora.replace(hour=5) and ahora < ahora.replace(hour=12, minute=30):
+            inicio_turno = ahora.replace(hour=5, minute=0, second=0, microsecond=0)
+            fin_turno = inicio_turno + timedelta(hours=7.5)
+        elif dia_semana == 5 and ahora >= ahora.replace(hour=5) and ahora < ahora.replace(hour=11):
+            inicio_turno = ahora.replace(hour=5, minute=0, second=0, microsecond=0)
+            fin_turno = inicio_turno + timedelta(hours=6)
+        elif dia_semana == 0 and ahora >= ahora.replace(hour=13) and ahora < ahora.replace(hour=21):
+            inicio_turno = ahora.replace(hour=13, minute=0, second=0, microsecond=0)
+            fin_turno = inicio_turno + timedelta(hours=8)
+        elif dia_semana in [1, 2, 3, 4] and ahora >= ahora.replace(hour=12, minute=30) and ahora < ahora.replace(hour=20):
+            inicio_turno = ahora.replace(hour=12, minute=30, second=0, microsecond=0)
+            fin_turno = inicio_turno + timedelta(hours=7.5)
+        elif dia_semana == 5 and ahora >= ahora.replace(hour=11) and ahora < ahora.replace(hour=17):
+            inicio_turno = ahora.replace(hour=11, minute=0, second=0, microsecond=0)
+            fin_turno = inicio_turno + timedelta(hours=6)
+        elif ahora.hour < 5:
+            ayer = ahora - timedelta(days=1)
+            if ayer.weekday() in [1, 2, 3, 4, 5]:
+                inicio_turno = ayer.replace(hour=20, minute=0, second=0, microsecond=0)
+                fin_turno = inicio_turno + timedelta(hours=9)
+            elif ayer.weekday() == 0:
+                inicio_turno = ayer.replace(hour=21, minute=0, second=0, microsecond=0)
+                fin_turno = inicio_turno + timedelta(hours=8)
+            else:
+                return None, None, ahora
+        else:
+            return None, None, ahora
+
+        print(f"[INFO] Turno actual: {inicio_turno} a {fin_turno}")
+        return inicio_turno, fin_turno, ahora
+
+
+    def resolver_ventana_tiempo(self, modo: str = "delta", delta_minutos: int = 420):
+        """
+        Devuelve (start_time_str, end_time_str) según el modo:
+        - 'delta': usa ahora y ahora-delta_minutos
+        - 'turno': usa inicio y fin del turno actual (end_time = ahora)
+        """
+        fmt = "%Y-%m-%d %H:%M:%S"
+        ahora = datetime.now()
+
+        if modo.lower() == "turno":
+            ini, fin, ahora_ref = self.obtener_timestamp_turno_actual()
+            if ini is None or fin is None:
+                # Fallback seguro: usa delta si no pudo resolver el turno
+                print("[WARN] No se pudo resolver turno actual. Usando modo 'delta' como respaldo.")
+                start_time = ahora - timedelta(minutes=delta_minutos)
+                end_time = ahora
+            else:
+                # Para análisis online: inicio = inicio de turno, fin = ahora (ventana parcial del turno)
+                start_time = ini
+                end_time = ahora_ref
+        else:
+            # Modo 'delta' por defecto
+            start_time = ahora - timedelta(minutes=delta_minutos)
+            end_time = ahora
+
+        return start_time.strftime(fmt), end_time.strftime(fmt)
+
     
     def obtener_datos_sensores(self, start_time, end_time, horno):
         """Obtiene y preprocesa datos de sensores"""
@@ -96,73 +170,115 @@ class CicloTermicoAlertas:
         ax.grid(True, linestyle='--', alpha=0.7)
         return fig, ax
     
-    def detectar_desviaciones_setpoint(self, df, tolerancia=15):
+    def detectar_desviaciones_setpoint(self, df, 
+                                    tolerancia=15,
+                                    step_jump_min=3,     # salto para considerar "abrupto" (°C)
+                                    stab_min=10,          # ventana de estabilización (min)
+                                    min_out_minutes=5):   # minutos consecutivos fuera de rango para alertar (si no hay salto)
         """
-        Detecta cuando las señales de Control se salen del rango de tolerancia respecto al Setpoint.
-        Empareja EXACTAMENTE <prefijo>_TemperaturaControl con <prefijo>_TemperaturaSetpoint.
+        Reglas:
+        - Tras un salto de SP (|ΔSP| >= step_jump_min): ventana de estabilización 'stab_min'.
+            Luego, cada punto fuera de ±tolerancia es alerta (sin exigir permanencia).
+        - Si no hay salto reciente: se exige estar >= min_out_minutes fuera de ±tolerancia; a partir de ahí,
+            cada punto consecutivo fuera de rango es alerta.
         """
         desviaciones = []
 
-        # Extraer prefijo y tipo a partir de 'tabla'
+        # 1) Normalizar nombres: <prefijo>_Temperatura<Control|Setpoint>
         extra = df['tabla'].str.extract(r'^(?P<prefijo>.+)_Temperatura(?P<tipo>Control|Setpoint)$', expand=True)
         df_ext = df.copy()
         df_ext[['prefijo','tipo']] = extra[['prefijo','tipo']]
-
-        # Quedarnos solo con filas que cumplen el patrón esperado
         df_ext = df_ext.dropna(subset=['prefijo','tipo'])
 
-        # Prefijos que tienen ambas series (Control y Setpoint)
-        prefijos_validos = (
-            df_ext.groupby(['prefijo','tipo']).size()
-                .unstack(fill_value=0)
-        )
-        prefijos_validos = prefijos_validos[(prefijos_validos.get('Control',0)>0) & (prefijos_validos.get('Setpoint',0)>0)].index
+        # 2) Prefijos con ambas señales
+        tabla_presencia = df_ext.groupby(['prefijo','tipo']).size().unstack(fill_value=0)
+        prefijos_validos = tabla_presencia[
+            (tabla_presencia.get('Control',0) > 0) & (tabla_presencia.get('Setpoint',0) > 0)
+        ].index
 
         for prefijo in prefijos_validos:
             datos_control = df_ext[(df_ext['prefijo']==prefijo) & (df_ext['tipo']=='Control')].copy()
             datos_setpoint = df_ext[(df_ext['prefijo']==prefijo) & (df_ext['tipo']=='Setpoint')].copy()
-
             if datos_control.empty or datos_setpoint.empty:
                 continue
 
-            # Tiempos a datetime
-            datos_control['TIEMPO'] = pd.to_datetime(datos_control['TIEMPO'])
+            # Tiempos y filtro de arranque
+            datos_control['TIEMPO']  = pd.to_datetime(datos_control['TIEMPO'])
             datos_setpoint['TIEMPO'] = pd.to_datetime(datos_setpoint['TIEMPO'])
-
-            # Filtro de arranque / baja T (opcional, ya lo usabas)
             datos_control = datos_control[datos_control['DATO'] > 150]
-            datos_setpoint = datos_setpoint[datos_setpoint['DATO'] > 150]
+            #datos_setpoint = datos_setpoint[datos_setpoint['DATO'] > 150]
             if datos_control.empty or datos_setpoint.empty:
                 continue
 
-            # Merge asof 1:1 en tiempos de control
+            # 3) Alinear SP a tiempos de Control
             merged = pd.merge_asof(
                 datos_control.sort_values('TIEMPO'),
                 datos_setpoint[['TIEMPO','DATO']].sort_values('TIEMPO'),
                 on='TIEMPO',
                 suffixes=('_control','_setpoint'),
                 direction='nearest'
-            )
+            ).rename(columns={'DATO_control':'DATO_control', 'DATO_setpoint':'DATO_setpoint'})
 
-            # Cálculo de límites y desviaciones
+            merged = merged.sort_values('TIEMPO').reset_index(drop=True)
+
+            # 4) Límites / fuera de rango
             merged['limite_superior'] = merged['DATO_setpoint'] + tolerancia
             merged['limite_inferior'] = merged['DATO_setpoint'] - tolerancia
             merged['desviacion'] = merged['DATO_control'] - merged['DATO_setpoint']
+            outside = (merged['DATO_control'] > merged['limite_superior']) | (merged['DATO_control'] < merged['limite_inferior'])
 
-            fuera = merged[
-                (merged['DATO_control'] > merged['limite_superior']) |
-                (merged['DATO_control'] < merged['limite_inferior'])
-            ].copy()
+            # 5) Detectar saltos de SP y construir ventana de estabilización
+            dSP = merged['DATO_setpoint'].diff().fillna(0)
+            is_step = dSP.abs() >= step_jump_min
+            last_step_time = merged['TIEMPO'].where(is_step).ffill()                 # NaT si nunca ha habido salto
+            stab_until = last_step_time + pd.Timedelta(minutes=stab_min)             # NaT si no hay salto
+            in_stab = merged['TIEMPO'] <= stab_until                                 # False si stab_until es NaT
 
-            if not fuera.empty:
-                fuera['señal_control']  = f"{prefijo}_TemperaturaControl"
-                fuera['señal_setpoint'] = f"{prefijo}_TemperaturaSetpoint"
-                fuera['tipo_alerta'] = np.where(
-                    fuera['DATO_control'] > fuera['limite_superior'], 'SUPERIOR', 'INFERIOR'
-                )
-                desviaciones.append(fuera)
+            # Regímenes:
+            # A) Post-estabilización tras salto: alerta inmediata por cada punto fuera de rango
+            post_stab_after_step = (~in_stab) & last_step_time.notna()
 
-        return pd.concat(desviaciones, ignore_index=True) if desviaciones else pd.DataFrame()
+            # B) Sin salto reciente (ni en estabilización): aplicar "≥ min_out_minutes consecutivos"
+            no_recent_step = (~post_stab_after_step) & (~in_stab)
+
+            # 6A) Alertas inmediatas post-estabilización (por cada punto fuera de rango)
+            alert_A = outside & post_stab_after_step
+
+            # 6B) Alertas con permanencia (≥ min_out_minutes) cuando no hay salto reciente
+            merged['cand_B'] = outside & no_recent_step
+            merged['dt_min'] = merged['TIEMPO'].diff().dt.total_seconds().div(60).fillna(0)
+
+            run_start = merged['cand_B'] & ~merged['cand_B'].shift(fill_value=False)
+            merged['run_id'] = np.nan
+            merged.loc[run_start, 'run_id'] = np.arange(run_start.sum())
+            merged['run_id'] = merged['run_id'].ffill()
+            merged.loc[~merged['cand_B'], 'run_id'] = np.nan
+
+            merged['run_dur'] = np.where(merged['cand_B'], merged['dt_min'], 0.0)
+            merged['run_dur_cum'] = merged.groupby('run_id')['run_dur'].cumsum()
+
+            alert_B = merged['cand_B'] & (merged['run_dur_cum'] >= min_out_minutes)
+
+            # 7) Combinar alertas
+            alert_mask = alert_A | alert_B
+            fuera = merged.loc[alert_mask].copy()
+            if fuera.empty:
+                continue
+
+            fuera['señal_control']  = f"{prefijo}_TemperaturaControl"
+            fuera['señal_setpoint'] = f"{prefijo}_TemperaturaSetpoint"
+            fuera['tipo_alerta'] = np.where(
+                fuera['DATO_control'] > fuera['limite_superior'], 'SUPERIOR', 'INFERIOR'
+            )
+
+            desviaciones.append(fuera[['TIEMPO','DATO_control','DATO_setpoint','limite_superior',
+                                    'limite_inferior','desviacion','señal_control','señal_setpoint','tipo_alerta']])
+
+        return pd.concat(desviaciones, ignore_index=True) if desviaciones else pd.DataFrame(
+            columns=['TIEMPO','DATO_control','DATO_setpoint','limite_superior','limite_inferior',
+                    'desviacion','señal_control','señal_setpoint','tipo_alerta']
+        )
+
     
     def plotear_alertas_desviaciones(self, ax, desviaciones_df, tiempo_control, datos_control, señal_control):
         """
@@ -240,7 +356,17 @@ class CicloTermicoAlertas:
         
         # Detectar desviaciones antes de filtrar solo Control
         print("[INFO] Detectando desviaciones de Setpoint")
-        desviaciones = self.detectar_desviaciones_setpoint(df)
+        desviaciones = self.detectar_desviaciones_setpoint(
+            df,
+            tolerancia=15,
+            step_jump_min=10,
+            stab_min=10,
+            min_out_minutes=5
+        )
+
+        # Agrupar episodios (gap ≤ 5 min)
+        alertas_agrupadas = self.agrupar_alertas_desviacion(desviaciones, max_gap_min=5)
+        self.df_alertas_agrupadas = alertas_agrupadas  # disponible para ejecutar()
         
         # print(desviaciones.head(5))
         # Generar reporte de desviaciones
@@ -460,43 +586,190 @@ class CicloTermicoAlertas:
 
         print(f"[INFO] {len(registros)} anomalías guardadas en la base de datos ✅")
 
-    
-    def ejecutar(self):
+    def agrupar_alertas_desviacion(self, desviaciones_df: pd.DataFrame, max_gap_min: int = 5) -> pd.DataFrame:
         """
-        Ejecuta el análisis: primero un horno directo,
-        luego el batch con procesar_hornos (que además guarda anomalías).
-        """
-        fmt = "%Y-%m-%d %H:%M:%S"
-        fecha_actual = datetime.now().strftime(fmt)
-        fecha_inicio = (datetime.now() - timedelta(minutes=420)).strftime(fmt)
+        Agrupa puntos de alerta consecutivos por cabina y tipo (SUPERIOR/INFERIOR) en episodios
+        si la separación entre tiempos consecutivos no supera `max_gap_min`.
 
-        # --- Opción A: correr un horno directo y guardar sus anomalías ---
+        Retorna un DataFrame con columnas:
+        ['señal_control','tipo_alerta','ZONA','t_inicio','t_fin','duracion_min',
+        'n_puntos','desviacion_max','desviacion_prom','setpoint_prom',
+        'control_max','control_min']
+        """
+        if desviaciones_df is None or desviaciones_df.empty:
+            cols = ['señal_control','tipo_alerta','ZONA','t_inicio','t_fin','duracion_min',
+                    'n_puntos','desviacion_max','desviacion_prom','setpoint_prom','control_max','control_min']
+            return pd.DataFrame(columns=cols)
+
+        df = desviaciones_df.copy()
+        df['TIEMPO'] = pd.to_datetime(df['TIEMPO'])
+        df = df.sort_values(['señal_control', 'tipo_alerta', 'TIEMPO']).reset_index(drop=True)
+
+        episodios = []
+        for (senial, tipo), g in df.groupby(['señal_control', 'tipo_alerta'], sort=False):
+            g = g.sort_values('TIEMPO').reset_index(drop=True)
+
+            # Corte de episodios: gap > max_gap_min inicia episodio nuevo
+            gap = g['TIEMPO'].diff().gt(pd.Timedelta(minutes=max_gap_min)).fillna(True)
+            g['episodio_id'] = gap.cumsum()
+
+            for eid, h in g.groupby('episodio_id', sort=False):
+                if h.empty:
+                    continue
+
+                t0 = h['TIEMPO'].iloc[0]
+                t1 = h['TIEMPO'].iloc[-1]
+                # Estimar cadencia (para sumar "ancho" del último punto)
+                diffs = h['TIEMPO'].diff().dropna()
+                cad_min = (diffs.dt.total_seconds().median() / 60.0) if not diffs.empty else 0.0
+
+                dur_min = max((t1 - t0).total_seconds() / 60.0 + cad_min, cad_min)
+                zona_match = re.search(r'(Zona\d+|Techo)', senial)
+                zona = zona_match.group(1) if zona_match else 'ZonaDesconocida'
+
+                episodio = {
+                    'señal_control': senial,
+                    'tipo_alerta': tipo,
+                    'ZONA': zona,
+                    't_inicio': t0,
+                    't_fin': t1,
+                    'duracion_min': round(dur_min, 1),
+                    'n_puntos': int(len(h)),
+                    'desviacion_max': float(h['desviacion'].abs().max()),
+                    'desviacion_prom': float(h['desviacion'].mean()),
+                    'setpoint_prom': float(h['DATO_setpoint'].mean()),
+                    'control_max': float(h['DATO_control'].max()),
+                    'control_min': float(h['DATO_control'].min()),
+                }
+                episodios.append(episodio)
+
+        res = pd.DataFrame(episodios)
+        return res.sort_values(['señal_control', 't_inicio']).reset_index(drop=True)
+
+    def _sql_escape(self, s):
+        return str(s).replace("'", "''") if s is not None else ""
+
+    def generar_alertas_desviacion_mongo_sql(
+        self,
+        df_agrupada: pd.DataFrame,
+        horno: str,
+    ):
+        """
+        Inserta UNA alerta por episodio agrupado en:
+        - MongoDB (colección mongo_collection_name)
+        - SQL (tabla SF_AlertasProceso_Activas), enlazando con el MongoID.
+        """
+        if df_agrupada is None or df_agrupada.empty:
+            print("[INFO] No hay episodios de desviación para reportar")
+            return
+
+        self_mongo = MongoConnector()
+        coleccion_alerta = self_mongo.db["AlertasSalidaHornos"]
+
+        for _, r in df_agrupada.iterrows():
+            t0 = r['t_inicio']
+            t1 = r['t_fin']
+            zona = r['ZONA']
+            senial = r['señal_control']
+            tipo = r['tipo_alerta']  # 'SUPERIOR' | 'INFERIOR'
+
+            desc = (
+                f"({senial})"
+                f" - Desde {t0:%Y-%m-%d %H:%M:%S} hasta {t1:%Y-%m-%d %H:%M:%S} - "
+                f"({r['duracion_min']:.1f} min)"
+            )
+
+            # Documento para Mongo
+            doc = {
+                "Sector": f"{horno}",
+                "Variable": "Temperatura",
+                "Anomalia": f"Desviación de setpoint ({tipo})",
+                "Descripcion": f"{desc}",
+                "Estado": "Activa",
+                "Atendida": False,
+                "FechaCreacion": datetime.now(),
+                "FechaCierre": None
+            }
+            
+            # Insert Mongo
+            self_mongo.insert_single_document(doc, coleccion_alerta)
+
+
+            # Insert SQL
+            last_mongo_id = self.obtener_id_mongo_alerta()
+            fecha_str = t1.strftime("%Y-%m-%d %H:%M:%S")
+            q = f"""
+                INSERT INTO SF_AlertasProceso_Activas_QAs
+                    (Sector, Variable, Anomalia, Descripcion, Estado, Atendida, FechaCreacion, FechaCierre, MongoID)
+                VALUES
+                    ('{self._sql_escape(horno)}',
+                    'Temperatura',
+                    '{self._sql_escape(f"Desviación de setpoint ({tipo})")}',
+                    '{self._sql_escape(desc)}',
+                    'Activa',
+                    0,
+                    '{fecha_str}',
+                    NULL,
+                    '{last_mongo_id}')
+            """
+            SqlUtilities.insert_database_sf(q)
+
+    def obtener_id_mongo_alerta(self):
+        """
+        Obtiene el último ID de alerta insertado en MongoDB para enlazarlo con la entrada SQL.
+
+        Retorna:
+        - str: `_id` del último documento que coincide con el sector de alerta.
+        """
+
+        self_mongo = MongoConnector()
+        coleccion_alerta = self_mongo.db["AlertasSalidaHornos"]
+        ultimo_id = self_mongo.get_last_document(
+            {"Sector": "Salida Hornos"}, coleccion_alerta
+        )
+        if ultimo_id:
+            id_alerta = ultimo_id["_id"]
+
+        return id_alerta
+    
+    def ejecutar(self, modo_tiempo: str = 'delta', delta_minutos: int = 420):
+        """
+        Ejecuta el análisis:
+        - modo_tiempo = 'delta' (por defecto): usa 'delta_minutos' hacia atrás desde ahora
+        - modo_tiempo = 'turno': usa el inicio del turno actual y fin = ahora
+        """
+        # 1) Resolver ventana
+        fecha_inicio, fecha_actual = self.resolver_ventana_tiempo(modo=modo_tiempo, delta_minutos=delta_minutos)
+        print(f"[INFO] Ventana seleccionada → {modo_tiempo.upper()}: {fecha_inicio} → {fecha_actual}")
+
+        # 2) Opción A: correr un horno directo y (opcional) guardar anomalías
         horno_unico = '01-HCV002'
         ciclos, fig, horno_ret, desviaciones, reporte = self.analizar_ciclos(fecha_inicio, fecha_actual, horno_unico)
-        # guardar anomalías del llamado directo (analizar_ciclos NO las guarda por sí solo)
-        #self.guardar_anomalias(desviaciones, horno_unico)
+        # self.guardar_anomalias(desviaciones, horno_unico)
 
-        """#Opción B: correr varios hornos con procesar_hornos ---
-        #Construye el input_df con el/los hornos y la hora de inicio exacta en 'DateFormat'
-        input_df = pd.DataFrame([
-            {
-                'HORNO': '01-HCS03',
-                'DateFormat': fecha_inicio,        # debe ser '%Y-%m-%d %H:%M:%S'
-                'TXT_MATERIAL': 'N/A',
-                'ORDEN': 'N/A'
-            },
-            # Agrega más hornos si quieres procesar varios
-            # {'HORNO': '01-HCS02', 'DateFormat': fecha_inicio, 'TXT_MATERIAL': 'N/A', 'ORDEN': 'N/A'},
-        ])
+        # 3) Opción B (comentada): ejemplo batch con procesar_hornos
+        """
+        input_df = pd.DataFrame([{
+            'HORNO': '01-HCS03',
+            'DateFormat': fecha_inicio,   # Debe tener el formato '%Y-%m-%d %H:%M:%S'
+            'TXT_MATERIAL': 'N/A',
+            'ORDEN': 'N/A'
+        }])
 
-        #hours_plus_start_time = horas que sumará a DateFormat para definir end_time
         results_df, figura = self.procesar_hornos(
             input_df=input_df,
             hours_plus_start_time=1,
             output_dir="resultados_matrizCurvado",
             save_results=True,
-            save_anomalies=True 
+            save_anomalies=True
         )
         """
+        if hasattr(self, 'df_alertas_agrupadas') and self.df_alertas_agrupadas is not None and not self.df_alertas_agrupadas.empty:
+            print(f"[INFO] Subiendo {len(self.df_alertas_agrupadas)} episodios agrupados (Mongo + SQL)...")
+            self.generar_alertas_desviacion_mongo_sql(self.df_alertas_agrupadas, horno_ret)
+        else:
+            print("[INFO] No hay alertas agrupadas para reportar (Mongo/SQL)")
+
         print("[INFO] Ejecución finalizada")
+
 
