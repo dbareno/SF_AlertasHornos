@@ -26,6 +26,7 @@ class CicloTermicoAlertas:
         self.filtro_cabinas = filtro_cabinas
         if not self.cred:
             raise ValueError("No se pudo cargar el archivo de credenciales")
+        self.carpeta_diagramas = r'C:\Users\dibareno\AGP GROUP\GRP - SGlass Smart Factory - COLOMBIA - Documentos\General\Reporte actividades\HORNOS'
     
     def conexion_sql(self, query):
         """Conexión segura a SQL Server usando SQLAlchemy"""
@@ -290,6 +291,8 @@ class CicloTermicoAlertas:
         :param datos_control: Valores de la señal de control
         :param señal_control: Nombre de la señal de control
         """
+        self.archivo_imagen = os.path.join(self.carpeta_diagramas, f"H2.png")
+
         if desviaciones_df.empty:
             return
         
@@ -459,7 +462,8 @@ class CicloTermicoAlertas:
                    bbox=dict(boxstyle='round', facecolor='yellow', alpha=0.8))
         
         plt.tight_layout()
-        plt.show()
+        plt.savefig(self.archivo_imagen)
+        plt.close()
         
         return ciclos, fig, horno, desviaciones, reporte_desviaciones
     
