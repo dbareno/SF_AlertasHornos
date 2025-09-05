@@ -676,18 +676,18 @@ class CicloTermicoAlertas:
             zona = r['ZONA']
             senial = r['señal_control']
             tipo = r['tipo_alerta']  # 'SUPERIOR' | 'INFERIOR'
-
+            desv_prom = round(r['desviacion_prom'], 1)
             desc = (
                 f"({senial})"
                 f" - Desde {t0:%Y-%m-%d %H:%M:%S} hasta {t1:%Y-%m-%d %H:%M:%S} - "
-                f"({r['duracion_min']:.1f} min)"
+                f"({r['duracion_min']:.1f} min) - Promedio: {desv_prom} de tipo {tipo}"
             )
 
             # Documento para Mongo
             doc = {
-                "Sector": f"{horno}",
+                "Sector": "H2", #f"{horno}"
                 "Variable": "Temperatura",
-                "Anomalia": f"Desviación de setpoint ({tipo})",
+                "Anomalia": f"Desviacion de temperatura",
                 "Descripcion": f"{desc}",
                 "Estado": "Activa",
                 "Atendida": False,
@@ -699,16 +699,18 @@ class CicloTermicoAlertas:
             self_mongo.insert_single_document(doc, coleccion_alerta)
 
 
-            # Insert SQL
+            # Insert SQL 
+            #para cualquier horno {self._sql_escape(horno)} 
+            #[tener cuidado con el flujo de excepciones de la alertas powerautomate de smartfactory]
             last_mongo_id = self.obtener_id_mongo_alerta()
             fecha_str = t1.strftime("%Y-%m-%d %H:%M:%S")
             q = f"""
                 INSERT INTO SF_AlertasProceso_Activas
                     (Sector, Variable, Anomalia, Descripcion, Estado, Atendida, FechaCreacion, FechaCierre, MongoID)
                 VALUES
-                    ('{self._sql_escape(horno)}',
+                    ('H2',
                     'Temperatura',
-                    '{self._sql_escape(f"Desviación de setpoint ({tipo})")}',
+                    '{self._sql_escape(f"Desviación de temperatura")}',
                     '{self._sql_escape(desc)}',
                     'Activa',
                     0,
