@@ -5,5 +5,7 @@ from functions.alerta_negativos_gasp import AuditorValoresEsfuerzos
 from functions.alerta_perdida_datos import AuditorPerdidaDatos
 from functions.buscador_piezas_gasp import BuscadorPiezasGASP
 from functions.alerta_temperatura import CicloTermicoAlertas
+from functions.alerta_curvaturas import AlertaCurvaturas
+from functions.tiempos_muertos import HornoBatchAnalyzer
 from functions.alerta_gasp import AuditorEsfuerzos
 import sys

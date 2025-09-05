@@ -27,6 +27,7 @@ class SqlUtilities:
         "SAP":   os.path.join(os.path.dirname(__file__), "..", "data_loader", "sap.env"),
         "MTTO":  os.path.join(os.path.dirname(__file__), "..", "data_loader", "mantenimiento.env"),
         "SFPRV": os.path.join(os.path.dirname(__file__), "..", "data_loader", "sf_prv.env"),
+        "COL":  os.path.join(os.path.dirname(__file__), "..", "data_loader", "col.env"),
     }
 
     @log_manager.log_errors(sector='Utilidades SQL')
@@ -87,6 +88,13 @@ class SqlUtilities:
     @log_manager.log_errors(sector='Utilidades SQL')
     def get_database_mtto(query: str):
         conn = SqlUtilities.connect_sql("MTTO")
+        df = pd.read_sql(sql=query, con=conn)
+        conn.close()
+        return df
+    
+    @log_manager.log_errors(sector='Utilidades SQL')
+    def get_database_col(query: str):
+        conn = SqlUtilities.connect_sql("COL")
         df = pd.read_sql(sql=query, con=conn)
         conn.close()
         return df

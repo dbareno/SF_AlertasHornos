@@ -77,7 +77,21 @@ def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
         alerta_temp = CicloTermicoAlertas()
         #alerta_temp.ejecutar(modo_tiempo="delta", delta_minutos=420)
         alerta_temp.ejecutar(modo_tiempo='turno')
+    
+    elif opcion == 'TM':
 
+        analyzer = HornoBatchAnalyzer(
+        horno_id='01-HCS01',
+        temp_threshold=2,
+        time_threshold_min=500,
+        inactive_temp_threshold=80
+        )
+        analyzer.print_results()
+        analyzer.plot_results()
+
+    elif opcion == 'CURV':
+        alerta_curvaturas = AlertaCurvaturas()
+        alerta_curvaturas.ejecutar()
 
 
 if __name__ == "__main__":
