@@ -4,6 +4,7 @@ from functions.send_email import SendEmail
 from functions.mongo_connector import MongoConnector
 from functions.alerta_whatsapp import BotWhatsapp
 from datetime import datetime
+import pandas as pd
 import warnings
 
 # Se suprime cualquier advertencia en la ejecución del código
@@ -25,10 +26,43 @@ class AuditorPruebasAgua:
                     FROM 
                         TCAL_CALENDARIO_COLOMBIA_DIRECT
                     WHERE 
-                        KeyModel IN ('SALH', 'RECORTE', 'PULMAN', 'PREENSA')
+                        KeyModel IN ('SALH', 'RECORTE', 'PULMAN', 'PREENSA', 'PULOFF')
                         AND NivelAGP <> 'NO AP'
-                        AND NivelAGP > 6
+                        AND NivelAGP > '06'
+                        AND Vehiculo <> '* PROBETAS ESTANDAR * 0'
                 """
+        
+        self.query_l42_5 = """
+                    SELECT
+                        ZFER,
+                        Orden,
+                        Puestodetrabajo,
+                        KeyModel,
+                        Vehiculo
+                    FROM
+                        TCAL_CALENDARIO_COLOMBIA_DIRECT
+                    WHERE 
+                        Formula = 'L42-5'
+                        AND KeyModel IN ('SALH', 'RECORTE', 'PULMAN', 'PREENSA', 'PULOFF')
+						AND CodTipoPieza = 0
+						AND Vehiculo like 'CHEVROLET%'
+                    """
+
+        self.query_srpinter = """
+                    SELECT
+                        ZFER,
+                        Orden,
+                        Puestodetrabajo,
+                        KeyModel,
+                        Vehiculo
+                    FROM
+                        TCAL_CALENDARIO_COLOMBIA_DIRECT
+                    WHERE 
+                        Vehiculo = 'MERCEDES BENZ SPRINTER 144 4D VAN'
+                        AND KeyModel IN ('SALH', 'RECORTE', 'PULMAN', 'PREENSA', 'PULOFF')
+                        AND CodTipoPieza = 0
+                    """
+
         self.query_boro = """
                             SELECT 
                                 Orden
@@ -47,12 +81,19 @@ class AuditorPruebasAgua:
                                 """
 
     def comparar_zfer_medidos(self):
+
+        print("[INFO] Obteniendo datos SQL")
         #Extraer piezas que requieren medición h20
         self.df_requeridos_h2o = SqlUtilities.get_database_cal(self.query_cal)
         #Extraer las órdenes ya medidas
         df_medidos_h2o = SqlUtilities.get_database_sf(self.query_h2o_medidos)
         #Extraer ordenes con boro en su fórmula
         df_pieza_con_boro = SqlUtilities.get_database_sf(self.query_boro)
+        #Extraer Ordenes para suburban L42-5
+        df_l42_5 = SqlUtilities.get_database_col(self.query_l42_5)
+        #Extraer ordenes para Sprinter
+        df_sprinter = SqlUtilities.get_database_col(self.query_srpinter)
+        print("[INFO] Data de calendario obtenida")
         #Asegurarse de que las columnas 'Orden' sean del mismo tipo
         self.df_requeridos_h2o["Orden"] = self.df_requeridos_h2o["Orden"].astype(str)
         df_medidos_h2o["Orden"] = df_medidos_h2o["Orden"].astype(str)
@@ -69,11 +110,16 @@ class AuditorPruebasAgua:
         #Filtra para solo evaluar piezas con boro
         self.df_requeridos_h2o = self.df_requeridos_h2o[
             self.df_requeridos_h2o["Orden"].isin(df_pieza_con_boro["Orden"])
-        ]
-
+        ]        
+        #Agregar piezas L42-5 y sprinter a requeridos h2o
+        self.df_requeridos_h2o = pd.concat([self.df_requeridos_h2o, df_l42_5, df_sprinter], ignore_index=True)
+        print("[INFO] Piezas L42-5 y Sprinter agregadas a la lista de boro nivel alto")
+        print(f"[DEBUG] Piezas sin medición de agua encontradas: {len(self.df_requeridos_h2o)}")
         return self.df_requeridos_h2o
 
     def cargar_bd(self):
+
+        print("[INFO] Cargando alertas H2O en BD")
         if not self.df_requeridos_h2o.empty:
             self_mongo = MongoConnector()
             coleccion_alerta = self_mongo.db["AlertasSalidaHornos"]
@@ -111,9 +157,9 @@ class AuditorPruebasAgua:
                                                 '{last_mongo_id}')
                                         """
                 SqlUtilities.insert_database_sf(query_insert_alerta)
+        print("[INFO] Carga de alertas H2O en BD completada")
 
     def obtener_id_mongo_alerta(self):
-
         self_mongo = MongoConnector()
         coleccion_alerta = self_mongo.db["AlertasSalidaHornos"]
         ultimo_id = self_mongo.get_last_document(
@@ -139,6 +185,7 @@ class AuditorPruebasAgua:
             SendEmail.mail_supervisor(
                 self.df_requeridos_h2o, head, subject, description, emails
             )
+        
     
     def enviar_whatsapp(self):
         # Solo si hay filas pendientes
@@ -157,13 +204,15 @@ class AuditorPruebasAgua:
 
         bot = BotWhatsapp(grupo="Alertas Hornos")
         bot.enviar_mensaje(mensaje)
+        print("[INFO] Mensaje de alerta H2O enviado por WhatsApp")
 
 
     def ejecutar(self):
+        print("[INFO] Iniciando auditoría H2O para bloque curvo")
         self.comparar_zfer_medidos()
         self.enviar_email()
         self.enviar_whatsapp()
-        #self.cargar_bd()
+        self.cargar_bd()
 
 
 
@@ -371,7 +420,7 @@ class AuditorPruebasAguaBlindado():
     def ejecutar_blindado(self):
         self.comparar_zfer_medidos()
         #self.enviar_email()
-        self.enviar_whatsapp()
+        #self.enviar_whatsapp()
         #self.cargar_bd()
         
 
