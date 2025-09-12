@@ -1,0 +1,1317 @@
+"""
+Módulo de análisis de temperaturas para hornos industriales.
+
+Provee dos analizadores:
+
+- `HornoBatchAnalyzer`: pensado para una señal por ejecución (modo “batch”).
+  Carga datos, detecta inactividad térmica por estabilidad local, agrega
+  inactividad por día y (si aplica) cuenta ciclos térmicos.
+
+- `HornoContinuoAnalyzer`: hereda del anterior y desactiva el conteo de ciclos.
+  Útil para hornos continuos. Puede usarse junto con el modo multi-gráfica
+  para evaluar todas las señales de un horno.
+
+Entradas de datos esperadas
+---------------------------
+- `queries_tab(ini: str, fin: str, horno: str) -> str`:
+    Devuelve una consulta SQL (string) que produce un DataFrame con al menos:
+    ['tabla', 'TIEMPO', 'DATO'].
+
+- `SqlUtilities.get_database_mtto(query: str) -> pandas.DataFrame`:
+    Ejecuta la consulta y retorna el DataFrame.
+
+Supuestos y notas
+-----------------
+- La zona horaria de `datetime.now()` debe ser controlada externamente si se
+  requiere precisión TZ. Este módulo no aplica conversiones TZ.
+- La detección de inactividad es local: un punto se considera “estable” si
+  su temperatura y tiempo difieren poco respecto a sus vecinos inmediatos.
+- Este módulo puede escalar automáticamente datos para hornos específicos
+  (ver `SCALE_MAP`) y excluir señales por horno (ver `EXCLUDE_MAP`).
+"""
+
+
+from __future__ import annotations
+from functions.mongo_connector import MongoConnector
+from functions.alerta_whatsapp import BotWhatsapp
+from functions.sql_utilities import SqlUtilities
+from queries_VW_Sensores import queries_tab
+from datetime import datetime, timedelta
+from typing import List, Optional, Tuple
+import matplotlib.pyplot as plt
+import pandas as pd
+import numpy as np
+import re
+import os
+
+
+class HornoBatchAnalyzer:
+    """
+    Analizador de inactividad y ciclos térmicos para un horno.
+
+    Flujo típico:
+    1) Carga datos desde SQL para un intervalo (turno actual o últimas 24 h).
+    2) Aplica escalado opcional por horno y exclusión de señales.
+    3) Detecta puntos inactivos por estabilidad local (temperatura y tiempo).
+    4) Agrega duración total inactiva y por día.
+    5) (Opcional) Cuenta ciclos térmicos si los parámetros están configurados.
+
+    Parámetros
+    ----------
+    horno_id : str
+        Identificador del horno tal como lo usa `queries_tab`.
+    temp_threshold : float, opcional
+        Umbral de variación de temperatura (°C) para considerar un punto
+        “estable” respecto de sus vecinos. Típico: 2–5 °C.
+    time_threshold_min : float, opcional
+        Umbral de vecindad temporal (min) entre el punto y sus vecinos.
+        Se convierte a nanosegundos internamente.
+    neighbors : int, opcional
+        Número de muestras a izquierda y derecha para evaluar estabilidad local.
+    inactive_temp_threshold : float, opcional
+        Umbral absoluto (°C). Un punto estable con T < umbral se considera inactivo.
+    min_cycle_duration_hours : float, opcional
+        Duración mínima para considerar un ciclo térmico válido.
+    cycle_threshold_temp : float, opcional
+        Umbral que separa temperaturas “altas” (>=) de “bajas” (<=) al contar ciclos.
+
+    Atributos principales
+    ---------------------
+    df_datos : pandas.DataFrame | None
+        Serie temporal de UNA señal (una sola `tabla`) con columnas auxiliares:
+        'TIEMPO_ORIGINAL' (datetime) y 'TIEMPO_NUM' (int64 ns).
+    inactive_points : list[int]
+        Índices de puntos estables por vecindario.
+    inactive_under_threshold : list[int]
+        Subconjunto de `inactive_points` con temperatura < `inactive_temp_threshold`.
+    total_inactive_time_minutes : float
+        Minutos totales de inactividad sumando tramos contiguos.
+    daily_inactive_df : pandas.DataFrame | None
+        Inactividad agregada por día: ['Date','Inactive_Duration_Minutes'].
+    cycle_count : int
+        Número de ciclos térmicos completos detectados.
+    average_cycle_time : float
+        Tiempo promedio entre ciclos = total_inactive_time_minutes / cycle_count.
+    start_date, end_date : str | None
+        Intervalo analizado en formato '%Y-%m-%d %H:%M:%S'.
+
+    Excepciones
+    -----------
+    ValueError
+        - Si no se reciben datos.
+        - Si faltan columnas esperadas.
+    """
+
+    def __init__(
+        self,
+        horno_id: str,
+        temp_threshold: float = 2,
+        time_threshold_min: float = 500,
+        neighbors: int = 5,
+        inactive_temp_threshold: float = 80,
+        min_cycle_duration_hours: float = 10,
+        cycle_threshold_temp: float = 60,
+    ) -> None:
+        # Configuración principal
+        self.SCALE_MAP = {"01-HCV001": 0.1, "H1": 0.1}
+        self.EXCLUDE_MAP = {
+            "01-HCV001": [r"^PC1_"],  # H1: quitar PC1_*
+            "H1": [r"^PC1_"],
+            "01-HCV002": [r"^E4_"],  # H2: quitar E4_*
+            "H2": [r"^E4_"],
+        }
+        self.horno_id: str = horno_id
+        self.temp_threshold: float = float(temp_threshold)
+        self.time_threshold: float = float(time_threshold_min) * 60.0 * 1e9  # min → ns
+        self.neighbors: int = int(neighbors)
+        self.inactive_temp_threshold: float = float(inactive_temp_threshold)
+        self.min_cycle_duration: timedelta = timedelta(hours=min_cycle_duration_hours)
+        self.cycle_threshold_temp: float = float(cycle_threshold_temp)
+
+        # Resultados
+        self.df_datos: Optional[pd.DataFrame] = None
+        self.inactive_points: list[int] = []
+        self.inactive_under_threshold: list[int] = []
+        self.total_inactive_time_minutes: float = 0.0
+        self.cycle_count: int = 0
+        self.average_cycle_time: float = 0.0
+        self.daily_inactive_df: Optional[pd.DataFrame] = None
+        self.start_date: Optional[str] = None
+        self.end_date: Optional[str] = None
+
+        # Flujo de trabajo
+        self.load_data()
+        self.analyze()
+
+    # --------------------------------------------------------------------- #
+    # Utilidades internas
+    # --------------------------------------------------------------------- #
+
+    def _apply_scale(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Escala la columna 'DATO' según `SCALE_MAP` para el horno actual.
+
+        Parámetros
+        ----------
+        df : pandas.DataFrame
+            DataFrame de entrada con columna 'DATO'.
+
+        Retorna
+        -------
+        pandas.DataFrame
+            DataFrame con 'DATO' escalado si aplica.
+
+        Notas
+        -----
+        - No modifica otras columnas.
+        - Si el horno no está en `SCALE_MAP`, no hace cambios.
+        """
+        hid = (self.horno_id or "").upper().strip().rstrip(":")
+        factor = self.SCALE_MAP.get(hid)
+        if factor and "DATO" in df.columns:
+            df["DATO"] = df["DATO"].astype(float) * factor
+        return df
+
+    @staticmethod
+    def _norm_id(hid: str) -> str:
+        """Normaliza el identificador del horno a MAYÚSCULAS sin ':' al final."""
+        return (hid or "").upper().strip().rstrip(":")
+
+    def _apply_excludes(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Excluye filas cuya `tabla` haga match con patrones definidos por horno.
+
+        Parámetros
+        ----------
+        df : pandas.DataFrame
+            DataFrame con columna 'tabla'.
+
+        Retorna
+        -------
+        pandas.DataFrame
+            DataFrame filtrado.
+
+        Notas
+        -----
+        - Usa `EXCLUDE_MAP` por horno. Si no hay patrones, retorna el DataFrame original.
+        """
+        if df is None or df.empty or "tabla" not in df.columns:
+            return df
+        pats = []
+        hid = self._norm_id(self.horno_id)
+        for k, v in self.EXCLUDE_MAP.items():
+            if self._norm_id(k) == hid:
+                pats = v
+                break
+        if not pats:
+            return df
+        pat = "(?:" + "|".join(pats) + ")"
+        return df[~df["tabla"].astype(str).str.contains(pat, regex=True)].copy()
+
+    @staticmethod
+    def _turno_actual_bounds(
+        ahora: datetime,
+    ) -> Tuple[Optional[str], Optional[str], datetime]:
+        """
+        Calcula el [inicio, fin] del turno en curso según reglas horarias.
+
+        Retorna
+        -------
+        (ini_str, fin_str, ahora) : tuple[str | None, str | None, datetime]
+            Fechas formateadas '%Y-%m-%d %H:%M:%S' y la marca `ahora`.
+
+        Notas
+        -----
+        - Si no se determina un turno válido, ini_str/fin_str son None.
+        """
+        dia_semana = ahora.weekday()  # 0=Lunes ... 6=Domingo
+
+        if dia_semana == 0 and ahora.hour >= 21:
+            ini = ahora.replace(hour=21, minute=0, second=0, microsecond=0)
+            fin = ini + timedelta(hours=8)
+        elif dia_semana in [1, 2, 3, 4, 5] and ahora.hour >= 20:
+            ini = ahora.replace(hour=20, minute=0, second=0, microsecond=0)
+            fin = ini + timedelta(hours=9)
+        elif (
+            dia_semana == 0
+            and ahora >= ahora.replace(hour=5)
+            and ahora < ahora.replace(hour=13)
+        ):
+            ini = ahora.replace(hour=5, minute=0, second=0, microsecond=0)
+            fin = ini + timedelta(hours=8)
+        elif (
+            dia_semana in [1, 2, 3, 4]
+            and ahora >= ahora.replace(hour=5)
+            and ahora < ahora.replace(hour=12, minute=30)
+        ):
+            ini = ahora.replace(hour=5, minute=0, second=0, microsecond=0)
+            fin = ini + timedelta(hours=7, minutes=30)
+        elif (
+            dia_semana == 5
+            and ahora >= ahora.replace(hour=5)
+            and ahora < ahora.replace(hour=11)
+        ):
+            ini = ahora.replace(hour=5, minute=0, second=0, microsecond=0)
+            fin = ini + timedelta(hours=6)
+        elif (
+            dia_semana == 0
+            and ahora >= ahora.replace(hour=13)
+            and ahora < ahora.replace(hour=21)
+        ):
+            ini = ahora.replace(hour=13, minute=0, second=0, microsecond=0)
+            fin = ini + timedelta(hours=8)
+        elif (
+            dia_semana in [1, 2, 3, 4]
+            and ahora >= ahora.replace(hour=12, minute=30)
+            and ahora < ahora.replace(hour=20)
+        ):
+            ini = ahora.replace(hour=12, minute=30, second=0, microsecond=0)
+            fin = ini + timedelta(hours=7, minutes=30)
+        elif (
+            dia_semana == 5
+            and ahora >= ahora.replace(hour=11)
+            and ahora < ahora.replace(hour=17)
+        ):
+            ini = ahora.replace(hour=11, minute=0, second=0, microsecond=0)
+            fin = ini + timedelta(hours=6)
+        elif ahora.hour < 5:
+            ayer = ahora - timedelta(days=1)
+            if ayer.weekday() in [1, 2, 3, 4, 5]:
+                ini = ayer.replace(hour=20, minute=0, second=0, microsecond=0)
+                fin = ini + timedelta(hours=9)
+            elif ayer.weekday() == 0:
+                ini = ayer.replace(hour=21, minute=0, second=0, microsecond=0)
+                fin = ini + timedelta(hours=8)
+            else:
+                return None, None, ahora
+        else:
+            return None, None, ahora
+
+        return (
+            ini.strftime("%Y-%m-%d %H:%M:%S"),
+            fin.strftime("%Y-%m-%d %H:%M:%S"),
+            ahora,
+        )
+
+    def _normalize_date_inputs(self) -> Tuple[str, str]:
+        """
+        Determina el intervalo de consulta.
+
+        Retorna
+        -------
+        (start, end) : tuple[str, str]
+            Turno actual si aplica, de lo contrario últimas 24 horas.
+        """
+        ahora = datetime.now()
+        ini, fin, _ = self._turno_actual_bounds(ahora)
+        if ini is None or fin is None:
+            fin_dt = ahora
+            ini_dt = fin_dt - timedelta(days=1)
+            ini = ini_dt.strftime("%Y-%m-%d %H:%M:%S")
+            fin = fin_dt.strftime("%Y-%m-%d %H:%M:%S")
+
+        self.start_date, self.end_date = ini, fin
+        return ini, fin
+
+    # --------------------------------------------------------------------- #
+    # Capa de datos
+    # --------------------------------------------------------------------- #
+
+    def obtener_datos_sensores(self, ini: str, fin: str, horno: str) -> pd.DataFrame:
+        """
+        Ejecuta la consulta SQL y normaliza tipos básicos.
+
+        Parámetros
+        ----------
+        ini, fin : str
+            Rango temporal en formato '%Y-%m-%d %H:%M:%S'.
+        horno : str
+            Identificador del horno.
+
+        Retorna
+        -------
+        pandas.DataFrame
+            DataFrame con columnas como mínimo: ['tabla','TIEMPO','DATO'].
+
+        Post-proceso
+        ------------
+        - Aplica escalado por horno si corresponde (`SCALE_MAP`).
+        - Reemplaza ceros por NaN y realiza interpolación lineal en columnas numéricas.
+
+        Notas
+        -----
+        - `queries_tab` debe devolver un string SQL. Si no hay datos, se retorna
+          DataFrame vacío.
+        """
+        query = queries_tab(ini, fin, horno)
+        df = SqlUtilities.get_database_mtto(query)
+        if df is None:
+            return pd.DataFrame()
+
+        # ⇩ aplicar factor por horno antes de interpolar
+        df = self._apply_scale(df)
+
+        df = df.replace(0, np.nan).infer_objects(copy=False)
+        num_cols = df.select_dtypes(include=["number"]).columns
+        if len(num_cols) > 0:
+            df[num_cols] = df[num_cols].interpolate(method="linear")
+        return df
+
+    def load_data(self) -> None:
+        """
+        Carga y configura `self.df_datos` con una sola señal (`tabla`).
+
+        Pasos
+        -----
+        1) Resuelve ventana temporal.
+        2) Obtiene datos vía SQL.
+        3) Valida columnas requeridas.
+        4) Ordena por tiempo y aplica exclusiones por horno.
+        5) Toma la PRIMERA `tabla` disponible y crea columnas auxiliares de tiempo.
+
+        Lanza
+        -----
+        ValueError si no hay datos o faltan columnas esperadas.
+        """
+        start_dt, end_dt = self._normalize_date_inputs()
+        df = self.obtener_datos_sensores(start_dt, end_dt, self.horno_id)
+
+        if df.empty:
+            raise ValueError(
+                "No se recibieron datos del SQL para el rango/horno dados."
+            )
+        esperadas = {"tabla", "TIEMPO", "DATO"}
+        if not esperadas.issubset(df.columns):
+            raise ValueError(
+                "El dataset no contiene columnas esperadas: 'tabla', 'TIEMPO', 'DATO'."
+            )
+
+        df = df.sort_values("TIEMPO").reset_index(drop=True)
+        df = self._apply_excludes(df)
+        # Selección de una única señal (primera 'tabla' disponible).
+        primera_tabla = df["tabla"].iloc[0]
+        self.df_datos = df[df["tabla"] == primera_tabla].copy()
+
+        # Columnas auxiliares de tiempo
+        self.df_datos["TIEMPO_ORIGINAL"] = pd.to_datetime(self.df_datos["TIEMPO"])
+        self.df_datos["TIEMPO"] = pd.to_datetime(self.df_datos["TIEMPO"])
+        self.df_datos["TIEMPO_NUM"] = self.df_datos["TIEMPO"].view(
+            "int64"
+        )  # ns desde epoch
+
+    # --------------------------------------------------------------------- #
+    # Lógica de análisis
+    # --------------------------------------------------------------------- #
+
+    def detect_inactive_points(self) -> None:
+        """
+        Detecta puntos inactivos por estabilidad local en temperatura y tiempo.
+
+        Criterio
+        --------
+        Un índice i es “estable” si:
+        - Tiene vecinos en ambos lados (cantidad = `neighbors`).
+        - max(|ΔT con vecinos|) < `temp_threshold`.
+        - max(|Δt con vecinos|) < `time_threshold` (ns).
+
+        Se marca “inactivo” si además T[i] < `inactive_temp_threshold`.
+        """
+        self.inactive_points = []
+        self.inactive_under_threshold = []
+
+        n = len(self.df_datos) if self.df_datos is not None else 0
+        if n == 0:
+            return
+
+        datos_temp = self.df_datos["DATO"].astype(float).to_numpy()
+        datos_time = self.df_datos["TIEMPO_NUM"].astype("int64").to_numpy()
+
+        for i in range(n):
+            left_start, left_end = max(0, i - self.neighbors), i
+            right_start, right_end = i + 1, min(n, i + 1 + self.neighbors)
+
+            # Debe haber al menos un vecino a cada lado.
+            if left_end - left_start == 0 or right_end - right_start == 0:
+                continue
+
+            current_temp = float(datos_temp[i])
+            temp_diff_left = np.abs(datos_temp[left_start:left_end] - current_temp)
+            temp_diff_right = np.abs(datos_temp[right_start:right_end] - current_temp)
+
+            current_time = int(datos_time[i])
+            time_diff_left = np.abs(datos_time[left_start:left_end] - current_time)
+            time_diff_right = np.abs(datos_time[right_start:right_end] - current_time)
+
+            if (
+                np.all(temp_diff_left < self.temp_threshold)
+                and np.all(temp_diff_right < self.temp_threshold)
+                and np.all(time_diff_left < self.time_threshold)
+                and np.all(time_diff_right < self.time_threshold)
+            ):
+                self.inactive_points.append(i)
+
+        # Subconjunto por umbral de temperatura.
+        self.inactive_under_threshold = [
+            i
+            for i in self.inactive_points
+            if float(self.df_datos["DATO"].iloc[i]) < self.inactive_temp_threshold
+        ]
+
+        self.calculate_inactive_time()
+
+    def calculate_inactive_time(self) -> None:
+        """
+        Calcula minutos totales de inactividad y su agregación diaria.
+
+        Regla de agrupación
+        -------------------
+        - Indices contiguos (i, i+1, ...) forman un tramo.
+        - Duración tramo = (t_fin - t_ini) en minutos.
+        """
+        total_time = 0.0
+        daily_times: list[tuple[pd.Timestamp.date, float]] = []
+
+        if self.inactive_under_threshold:
+            idxs = np.array(self.inactive_under_threshold, dtype=int)
+            splits = np.where(np.diff(idxs) > 1)[0] + 1
+            groups = np.split(idxs, splits)
+
+            for group in groups:
+                if group.size == 0:
+                    continue
+                start_idx, end_idx = int(group[0]), int(group[-1])
+                start_time = int(self.df_datos["TIEMPO_NUM"].iloc[start_idx])
+                end_time = int(self.df_datos["TIEMPO_NUM"].iloc[end_idx])
+                duration_min = (end_time - start_time) / (60.0 * 1e9)  # minutos
+                total_time += duration_min
+
+                date = self.df_datos["TIEMPO_ORIGINAL"].iloc[start_idx].date()
+                daily_times.append((date, duration_min))
+
+        self.total_inactive_time_minutes = float(total_time)
+        self.daily_inactive_df = pd.DataFrame(
+            daily_times, columns=["Date", "Inactive_Duration_Minutes"]
+        )
+        if not self.daily_inactive_df.empty:
+            self.daily_inactive_df = self.daily_inactive_df.groupby(
+                "Date", as_index=False
+            )["Inactive_Duration_Minutes"].sum()
+            self.daily_inactive_df["Inactive_Duration_Minutes"] = (
+                self.daily_inactive_df["Inactive_Duration_Minutes"].round(2)
+            )
+
+    def count_cycles(self) -> None:
+        """
+        Cuenta ciclos térmicos completos.
+
+        Definición de ciclo
+        -------------------
+        - Inicio: T >= `cycle_threshold_temp`.
+        - Fin: T <= `cycle_threshold_temp`.
+        - Válido si duración >= `min_cycle_duration`.
+        """
+        in_cycle = False
+        start_time: Optional[pd.Timestamp] = None
+        self.cycle_count = 0
+
+        for _, row in self.df_datos.iterrows():
+            temp = float(row["DATO"])
+            time = pd.to_datetime(row["TIEMPO_ORIGINAL"])
+
+            if not in_cycle and temp >= self.cycle_threshold_temp:
+                in_cycle = True
+                start_time = time
+            elif in_cycle and temp <= self.cycle_threshold_temp:
+                if (
+                    start_time is not None
+                    and (time - start_time) >= self.min_cycle_duration
+                ):
+                    self.cycle_count += 1
+                in_cycle = False
+                start_time = None
+
+        self.average_cycle_time = (
+            self.total_inactive_time_minutes / self.cycle_count
+            if self.cycle_count > 0
+            else 0.0
+        )
+
+    def analyze(self) -> None:
+        """Ejecuta la detección de inactividad y el conteo de ciclos."""
+        self.detect_inactive_points()
+        self.count_cycles()
+
+    # --------------------------------------------------------------------- #
+    # Presentación de resultados
+    # --------------------------------------------------------------------- #
+
+    def print_results(self) -> None:
+        """
+        Imprime métricas principales del análisis en consola.
+
+        Incluye
+        -------
+        - Horno e intervalo analizado.
+        - Conteo de puntos inactivos.
+        - Minutos totales inactivos.
+        - Promedio por día si existe.
+        - Conteo de ciclos y tiempo promedio entre ciclos.
+        """
+        print(f"\n{'='*50}")
+        print(f"Análisis para horno: {self.horno_id}")
+        print(f"Período: {self.start_date} a {self.end_date}")
+        print(f"Total puntos inactivos: {len(self.inactive_under_threshold)}")
+        print(f"Tiempo total inactivo: {self.total_inactive_time_minutes:.2f} minutos")
+
+        if self.daily_inactive_df is not None and not self.daily_inactive_df.empty:
+            print("\nTiempo inactivo por día:")
+            print(self.daily_inactive_df)
+        else:
+            print("\nNo se detectaron períodos inactivos")
+        print("=" * 50)
+
+    def agrupar_alertas_desviacion(
+        self,
+        desviaciones_df: pd.DataFrame,
+        max_gap_min: int = 5,
+        zona_regex: str = r"(Zona\d+|Techo)",
+    ) -> pd.DataFrame:
+        """
+        Agrupa puntos de alerta consecutivos en episodios por señal y tipo.
+
+        Parámetros
+        ----------
+        desviaciones_df : pandas.DataFrame
+            Debe contener: ['TIEMPO','señal_control','tipo_alerta','desviacion',
+            'DATO_setpoint','DATO_control'].
+        max_gap_min : int
+            Máxima separación en minutos entre puntos consecutivos para
+            considerarlos del mismo episodio.
+        zona_regex : str
+            Patrón para extraer la zona desde `señal_control`.
+
+        Retorna
+        -------
+        pandas.DataFrame
+            Episodios ordenados con agregados de duración y métricas.
+
+        Notas
+        -----
+        - La duración agrega la cadencia mediana para cubrir el “ancho” del
+          último punto cuando aplica.
+        - Si faltan columnas, retorna un DataFrame vacío con el esquema esperado.
+        """
+        cols_out = [
+            "señal_control",
+            "tipo_alerta",
+            "ZONA",
+            "t_inicio",
+            "t_fin",
+            "duracion_min",
+            "n_puntos",
+            "desviacion_max",
+            "desviacion_prom",
+            "setpoint_prom",
+            "control_max",
+            "control_min",
+        ]
+
+        # Validaciones iniciales
+        req_cols = {
+            "TIEMPO",
+            "señal_control",
+            "tipo_alerta",
+            "desviacion",
+            "DATO_setpoint",
+            "DATO_control",
+        }
+        if desviaciones_df is None or desviaciones_df.empty:
+            return pd.DataFrame(columns=cols_out)
+        if not req_cols.issubset(desviaciones_df.columns):
+            # columnas faltantes → devolver marco vacío con esquema esperado
+            return pd.DataFrame(columns=cols_out)
+
+        df = desviaciones_df.copy()
+
+        # Normalización de tiempo y orden
+        df["TIEMPO"] = pd.to_datetime(df["TIEMPO"])
+        df = df.sort_values(["señal_control", "tipo_alerta", "TIEMPO"]).reset_index(
+            drop=True
+        )
+
+        episodios = []
+        # Agrupar por señal y tipo de alerta
+        for (senial, tipo), g in df.groupby(
+            ["señal_control", "tipo_alerta"], sort=False
+        ):
+            g = g.sort_values("TIEMPO").reset_index(drop=True)
+
+            # Inicio de episodio cuando el gap > max_gap_min (el primer punto también inicia episodio)
+            gaps = g["TIEMPO"].diff().gt(pd.Timedelta(minutes=max_gap_min)).fillna(True)
+            g["episodio_id"] = gaps.cumsum()
+
+            for _, h in g.groupby("episodio_id", sort=False):
+                if h.empty:
+                    continue
+                t0 = h["TIEMPO"].iloc[0]
+                t1 = h["TIEMPO"].iloc[-1]
+
+                # Cadencia mediana (para sumar "ancho" del último punto)
+                diffs = h["TIEMPO"].diff().dropna()
+                cad_min = (
+                    (diffs.dt.total_seconds().median() / 60.0)
+                    if not diffs.empty
+                    else 0.0
+                )
+
+                dur_min = max((t1 - t0).total_seconds() / 60.0 + cad_min, cad_min)
+
+                # Extraer ZONA desde el nombre de la señal
+                m = re.search(zona_regex, str(senial))
+                zona = m.group(1) if m else "ZonaDesconocida"
+
+                episodio = {
+                    "señal_control": senial,
+                    "tipo_alerta": tipo,
+                    "ZONA": zona,
+                    "t_inicio": t0,
+                    "t_fin": t1,
+                    "duracion_min": round(float(dur_min), 1),
+                    "n_puntos": int(len(h)),
+                    "desviacion_max": float(h["desviacion"].abs().max()),
+                    "desviacion_prom": float(h["desviacion"].mean()),
+                    "setpoint_prom": float(h["DATO_setpoint"].mean()),
+                    "control_max": float(h["DATO_control"].max()),
+                    "control_min": float(h["DATO_control"].min()),
+                }
+                episodios.append(episodio)
+
+        res = pd.DataFrame(episodios, columns=cols_out)
+        if res.empty:
+            return res
+
+        print(
+            f"\nAgrupación de alertas en {len(res)} episodios (gap máximo {max_gap_min} min)"
+        )
+        return res.sort_values(["señal_control", "t_inicio"]).reset_index(drop=True)
+
+    def plot_results(self, save_path: Optional[str] = None) -> None:
+        """
+        Grafica la serie de temperatura de `self.df_datos` y marca inactividad.
+
+        Parámetros
+        ----------
+        save_path : str | None
+            Ruta de archivo para guardar la figura. Si es None, solo muestra.
+
+        Notas
+        -----
+        - Requiere que `self.df_datos` haya sido configurado previamente.
+        - Si `save_path` apunta a un directorio inexistente, Matplotlib lanzará
+          FileNotFoundError.
+        """
+        if self.df_datos is None or self.df_datos.empty:
+            print("No hay datos para graficar")
+            return
+
+        plt.figure(figsize=(14, 7))
+        plt.plot(
+            self.df_datos["TIEMPO_ORIGINAL"],
+            self.df_datos["DATO"],
+            label="Datos de temperatura",
+            linewidth=1.5,
+        )
+
+        if self.inactive_under_threshold:
+            plt.scatter(
+                self.df_datos["TIEMPO_ORIGINAL"].iloc[self.inactive_under_threshold],
+                self.df_datos["DATO"].iloc[self.inactive_under_threshold],
+                label=f"Puntos inactivos (<{self.inactive_temp_threshold}°C)",
+            )
+
+        plt.title(f"Datos de temperatura - {self.horno_id}")
+        plt.xlabel("Tiempo")
+        plt.ylabel("Temperatura (°C)")
+        plt.legend()
+        plt.grid(True)
+        plt.xticks(rotation=45)
+
+        if save_path:
+            plt.savefig(save_path, bbox_inches="tight")
+            print(f"Gráfico guardado en: {save_path}")
+        #plt.show()
+
+    def resolver_ventana_tiempo(
+        self, modo: str = "delta", delta_minutos: int = 480
+    ) -> Tuple[str, str]:
+        """
+        Resuelve la ventana temporal del análisis.
+
+        Parámetros
+        ----------
+        modo : {'delta','turno'}
+            'delta' → [ahora - delta_minutos, ahora].
+            'turno' → [inicio de turno actual, ahora] o delta si no hay turno.
+        delta_minutos : int
+            Minutos hacia atrás cuando `modo='delta'` o cuando no hay turno válido.
+
+        Retorna
+        -------
+        (start_time_str, end_time_str) en '%Y-%m-%d %H:%M:%S'.
+        """
+        fmt = "%Y-%m-%d %H:%M:%S"
+        ahora = datetime.now()
+        if modo.lower() == "turno":
+            ini, fin, ahora_ref = self._turno_actual_bounds(ahora)
+            if ini is None or fin is None:
+                start_time = ahora - timedelta(minutes=delta_minutos)
+                end_time = ahora
+            else:
+                start_time = datetime.strptime(ini, fmt)  # ya viene formateado
+                end_time = ahora_ref
+        else:
+            start_time = ahora - timedelta(minutes=delta_minutos)
+            end_time = ahora
+        return start_time.strftime(fmt), end_time.strftime(fmt)
+
+    # ===== Conversión TM → “desviaciones” (formato esperado por agrupar_alertas_desviacion) =====
+    def _tm_to_desviaciones_like(self) -> pd.DataFrame:
+        """
+        Convierte los puntos inactivos a un DataFrame “desviaciones”.
+
+        Retorna
+        -------
+        pandas.DataFrame
+            Columnas: ['TIEMPO','señal_control','tipo_alerta','desviacion',
+            'DATO_setpoint','DATO_control'].
+
+        Notas
+        -----
+        - Usa `inactive_temp_threshold` como “setpoint” sintético para formar la desviación.
+        - Si no hay puntos inactivos, retorna DataFrame vacío con el esquema esperado.
+        """
+        cols = [
+            "TIEMPO",
+            "señal_control",
+            "tipo_alerta",
+            "desviacion",
+            "DATO_setpoint",
+            "DATO_control",
+        ]
+        if self.df_datos is None or not self.inactive_under_threshold:
+            return pd.DataFrame(columns=cols)
+
+        base = self.df_datos.iloc[self.inactive_under_threshold].copy()
+        base["TIEMPO"] = pd.to_datetime(base["TIEMPO"])
+        senial = (
+            str(base["tabla"].iloc[0])
+            if "tabla" in base.columns
+            else f"{self.horno_id}_TemperaturaControl"
+        )
+        base["señal_control"] = senial
+        base["tipo_alerta"] = "TIEMPO_MUERTO"
+        base["DATO_control"] = base["DATO"].astype(float)
+        base["DATO_setpoint"] = float(
+            self.inactive_temp_threshold
+        )  # umbral de inactividad como “SP”
+        base["desviacion"] = (
+            base["DATO_control"] - base["DATO_setpoint"]
+        )  # negativa cuando está por debajo
+        return base[cols]
+
+    # ===== Inserción Mongo + SQL (mismo patrón que usas en CicloTermicoAlertas) =====
+
+    @staticmethod
+    def _obtener_id_mongo_alerta(filtro_sector: str = "Salida Hornos"):
+        """
+        Obtiene el último `_id` en MongoDB para el `Sector` dado.
+
+        Parámetros
+        ----------
+        filtro_sector : str
+            Valor del campo 'Sector' para buscar el último documento.
+
+        Retorna
+        -------
+        Any | str
+            `_id` del último documento o cadena vacía si no existe.
+        """
+        mc = MongoConnector()
+        col = mc.db["AlertasSalidaHornos"]
+        doc = mc.get_last_document({"Sector": filtro_sector}, col)
+        return doc["_id"] if doc else ""
+
+    @staticmethod
+    def _subir_mongo_sql(df_agrupada: pd.DataFrame, sector: str):
+        """
+        Inserta episodios TM en MongoDB y registra en SQL su estado “Activo”.
+
+        Parámetros
+        ----------
+        df_agrupada : pandas.DataFrame
+            Episodios TM formateados por `agrupar_alertas_desviacion`.
+        sector : str
+            Sector o etiqueta del horno para almacenar en Mongo y SQL.
+
+        Notas
+        -----
+        - Realiza una inserción en Mongo por episodio.
+        - Luego inserta una fila en `SF_AlertasProceso_Activas` con `MongoID`.
+        - Si `df_agrupada` está vacío, no hace nada.
+        """
+        if df_agrupada is None or df_agrupada.empty:
+            print("[INFO] No hay episodios de TM para reportar")
+            return
+
+        mongo = MongoConnector()
+        col = mongo.db["AlertasSalidaHornos"]
+
+        for _, r in df_agrupada.iterrows():
+            t0, t1 = r["t_inicio"], r["t_fin"]
+            desc = (
+                f"Tiempo muerto desde {t0:%Y-%m-%d %H:%M:%S} hasta {t1:%Y-%m-%d %H:%M:%S} "
+                f"- {r['duracion_min']:.1f} min"
+            )
+
+            # Mongo
+            mongo.insert_single_document(
+                {
+                    "Sector": sector,
+                    "Variable": "Temperatura",
+                    "Anomalia": "Tiempo muerto",
+                    "Descripcion": desc,
+                    "Estado": "Activa",
+                    "Atendida": False,
+                    "FechaCreacion": datetime.now(),
+                    "FechaCierre": None,
+                },
+                col,
+            )
+
+            # SQL
+            last_id = HornoBatchAnalyzer._obtener_id_mongo_alerta(sector)
+            fecha_str = t1.strftime("%Y-%m-%d %H:%M:%S")
+            q = f"""
+                INSERT INTO SF_AlertasProceso_Activas
+                    (Sector, Variable, Anomalia, Descripcion, Estado, Atendida, FechaCreacion, FechaCierre, MongoID)
+                VALUES
+                    ('{sector}',
+                        'Temperatura',
+                        'Tiempo muerto',
+                        '{desc}',
+                        'Activa',
+                        0,
+                        '{fecha_str}',
+                        NULL,
+                        '{str(last_id)}')
+            """
+            #SqlUtilities.insert_database_sf(q)
+
+
+
+    def enviar_whatsapp(self) -> None:
+        """
+        Envía una notificación por WhatsApp incluyendo el nombre de la tabla SQL.
+
+        Lógica:
+        - Si existe self.df_resultados y trae columna 'tabla', usa los nombres únicos
+        de tabla detectados en los episodios.
+        - Si no existe self.df_resultados, intenta tomar la primera tabla desde
+        self.df_datos['tabla'].
+        - Mensaje incluye el/los nombres de tabla en el encabezado y en cada línea.
+
+        Requisitos esperados de self.df_resultados (si existe):
+        - Columnas: ['tabla', 'duracion'] o 'duracion_min' (en minutos). Se admite
+        un objeto timedelta en 'duracion', en cuyo caso se convierte a minutos.
+        """
+        # 1) Determinar tablas involucradas
+        tablas_detectadas = []
+
+        if hasattr(self, "df_resultados") and self.df_resultados is not None and not self.df_resultados.empty:
+            if "tabla" in self.df_resultados.columns:
+                tablas_detectadas = (
+                    self.df_resultados["tabla"].astype(str).dropna().unique().tolist()
+                )
+        # Fallback: tomar la tabla desde los datos cargados de la señal actual
+        if not tablas_detectadas and getattr(self, "df_datos", None) is not None:
+            if not self.df_datos.empty and "tabla" in self.df_datos.columns:
+                tablas_detectadas = [str(self.df_datos["tabla"].iloc[0])]
+
+        if not tablas_detectadas:
+            # Nada que reportar si no hay tablas
+            return
+
+        # 2) Encabezado con el/los nombres de tabla
+        if len(tablas_detectadas) == 1:
+            titulo_tablas = f"tabla SQL: {tablas_detectadas[0]}"
+        else:
+            titulo_tablas = "tablas SQL: " + ", ".join(sorted(tablas_detectadas))
+
+        header = (
+            f"ALERTA TIEMPO MUERTO\n"
+            f"Horno: {self.horno_id}\n"
+            f"Cabina: durante el último turno\n"
+            f"{titulo_tablas}\n\n"
+        )
+
+        # 3) Construcción de líneas por episodio (si self.df_resultados existe)
+        lines = []
+        if hasattr(self, "df_resultados") and self.df_resultados is not None and not self.df_resultados.empty:
+            # Admite 'duracion' como timedelta o 'duracion_min' ya en minutos
+            usar_duracion_min = "duracion_min" in self.df_resultados.columns
+            for i, row in enumerate(self.df_resultados.itertuples(index=False), start=1):
+                tabla = getattr(row, "tabla", tablas_detectadas[0])
+                if usar_duracion_min:
+                    dur_min = float(getattr(row, "duracion_min", 0.0))
+                else:
+                    # row.duracion puede ser timedelta o segundos; normalizar
+                    duracion = getattr(row, "duracion", None)
+                    if hasattr(duracion, "total_seconds"):
+                        dur_min = round(duracion.total_seconds() / 60.0, 1)
+                    else:
+                        # Si viene en minutos ya numérico
+                        dur_min = round(float(duracion), 1) if duracion is not None else 0.0
+                lines.append(f"{i}) Tabla: {tabla} | Tiempo perdido: {dur_min} min")
+        else:
+            # Sin df_resultados: mensaje simple por tabla detectada
+            for i, t in enumerate(tablas_detectadas, start=1):
+                lines.append(f"{i}) Tabla: {t} | Tiempo perdido: no disponible")
+
+        mensaje = header + "\n".join(lines)
+
+        # 4) Envío
+        bot = BotWhatsapp(grupo="Alertas Hornos")
+        bot.enviar_mensaje(mensaje)
+
+
+    # ===== Ejecutar: resuelve ventana, carga datos, analiza, agrupa y sube =====
+    def ejecutar(
+        self,
+        modo_tiempo: str = "turno",
+        delta_minutos: int = 480,
+        max_gap_min: int = 5,
+        sector: str = "Salida Hornos",
+    ):
+        """
+        Pipeline “una señal” (primera `tabla` del DataFrame).
+
+        Pasos
+        -----
+        1) Resuelve ventana temporal.
+        2) Carga datos y valida columnas.
+        3) Selecciona la PRIMERA `tabla`.
+        4) Analiza inactividad y ciclos.
+        5) Genera episodios TM e inserta en Mongo/SQL.
+
+        Notas
+        -----
+        - Si deseas analizar TODAS las señales, usa `ejecutar_multi_grafica`.
+        """
+        # Ventana explícita
+        ini, fin = self.resolver_ventana_tiempo(
+            modo=modo_tiempo, delta_minutos=delta_minutos
+        )
+        print(f"[INFO] Ventana TM → {modo_tiempo.upper()}: {ini} → {fin}")
+
+        # Carga de datos en la ventana solicitada
+        df = self.obtener_datos_sensores(ini, fin, self.horno_id)
+        if df.empty:
+            print("[INFO] Sin datos para la ventana seleccionada")
+            return
+
+        esperadas = {"tabla", "TIEMPO", "DATO"}
+        if not esperadas.issubset(df.columns):
+            print("[WARN] Faltan columnas requeridas ['tabla','TIEMPO','DATO']")
+            return
+
+        df = df.sort_values("TIEMPO").reset_index(drop=True)
+        primera_tabla = df["tabla"].iloc[0]
+        self.df_datos = df[df["tabla"] == primera_tabla].copy()
+        self.df_datos["TIEMPO_ORIGINAL"] = pd.to_datetime(self.df_datos["TIEMPO"])
+        self.df_datos["TIEMPO"] = pd.to_datetime(self.df_datos["TIEMPO"])
+        self.df_datos["TIEMPO_NUM"] = self.df_datos["TIEMPO"].view("int64")
+        self.start_date, self.end_date = ini, fin
+
+        # Análisis
+        self.analyze()
+
+        # Convertir a “desviaciones” y agrupar episodios
+        desv_like = self._tm_to_desviaciones_like()
+        df_epi = self.agrupar_alertas_desviacion(desv_like, max_gap_min=max_gap_min)
+
+        if df_epi is None or df_epi.empty:
+            print("[INFO] No hay episodios TM para reportar")
+            return
+
+        print(f"[INFO] Subiendo {len(df_epi)} episodios TM (Mongo + SQL)...")
+        #self._subir_mongo_sql(df_epi, sector=sector)
+        print("[INFO] Enviando Mensaje por Whatsapp")
+        #self.enviar_whatsapp()
+        print("[INFO] Ejecución TM finalizada")
+
+
+    def _plot_combos_from_df(self, df: pd.DataFrame, save_dir: str, combos: dict[str, list[str]]) -> None:
+        """
+        Genera figuras combinadas a partir de regex sobre 'tabla' (sin prefijo de horno) y
+        añade marcadores de tiempos muertos reutilizando la detección local.
+
+        - Filtra por sufijos como ^(?:Curvado|E1|E2)_TemperaturaControl$.
+        - Para cada 'tabla' de la combinación:
+            * Traza la curva.
+            * Ejecuta detect_inactive_points() sobre el sub-DF y dibuja scatter de TM.
+        """
+        req = {"tabla", "TIEMPO", "DATO"}
+        if df is None or df.empty or not req.issubset(df.columns):
+            print("[INFO] _plot_combos_from_df: sin datos o faltan columnas")
+            return
+
+        os.makedirs(save_dir, exist_ok=True)
+
+        work = df.copy()
+        work["TIEMPO_ORIGINAL"] = pd.to_datetime(work["TIEMPO"])
+        work["tabla_norm"] = (
+            work["tabla"].astype(str).str.strip()
+            .str.replace(r".*[\\/]", "", regex=True)
+            .str.replace(r"\.(csv|png|jpg|jpeg|txt)$", "", regex=True, case=False)
+        )
+        work = work.sort_values(["tabla_norm", "TIEMPO_ORIGINAL"]).reset_index(drop=True)
+
+        # Backup de estado
+        _df_backup = getattr(self, "df_datos", None)
+        _start_backup, _end_backup = self.start_date, self.end_date
+
+        for out_name, parts in combos.items():
+            if not parts:
+                continue
+
+            pattern = rf"^(?:{'|'.join(parts)})_TemperaturaControl$"
+            sub_idx = work["tabla_norm"].str.contains(pattern, regex=True, case=False, na=False)
+            if not sub_idx.any():
+                print(f"[INFO] Sin coincidencias para '{out_name}' con patrón {pattern}")
+                muestras = work["tabla_norm"].drop_duplicates().head(10).tolist()
+                print(f"[DEBUG] Ejemplos de 'tabla_norm' disponibles: {muestras}")
+                continue
+
+            sub = work.loc[sub_idx].copy()
+
+            plt.figure(figsize=(14, 7))
+            ax = plt.gca()
+
+            for tname, g in sub.groupby("tabla_norm", sort=False):
+                # Línea principal
+                ax.plot(g["TIEMPO_ORIGINAL"], g["DATO"], label=tname, linewidth=1.5)
+
+                # ----------- Detección y marcadores TM por serie -----------
+                df_one = g.copy()
+                # Construir columnas esperadas por detect_inactive_points()
+                df_one["TIEMPO"] = df_one["TIEMPO_ORIGINAL"]
+                df_one["TIEMPO_NUM"] = df_one["TIEMPO_ORIGINAL"].view("int64")
+                df_one["tabla"] = tname  # nombre normalizado para leyenda
+
+                # Inyectar y detectar
+                self.df_datos = df_one
+                self.inactive_points = []
+                self.inactive_under_threshold = []
+                self.detect_inactive_points()
+
+                if self.inactive_under_threshold:
+                    idx = np.array(self.inactive_under_threshold, dtype=int)
+                    ax.scatter(
+                        df_one["TIEMPO_ORIGINAL"].iloc[idx],
+                        df_one["DATO"].iloc[idx],
+                        s=25,
+                        marker="x",
+                        label=f"{tname}",
+                        zorder=5,
+                    )
+
+            plt.title(f"{self.horno_id} - {out_name}")
+            plt.xlabel("Tiempo")
+            plt.ylabel("Temperatura (°C)")
+            plt.legend()
+            plt.grid(True)
+            plt.xticks(rotation=45)
+
+            base = re.sub(r"[^\w\-\+\.]", "_", f"{self.horno_id}_{out_name}")
+            out_path = os.path.join(save_dir, f"{base}.png")
+            plt.savefig(out_path, bbox_inches="tight")
+            print(f"[INFO] Gráfico combinado guardado: {out_path}")
+
+        # Restaurar estado
+        self.df_datos = _df_backup
+        self.start_date, self.end_date = _start_backup, _end_backup
+
+
+
+    def ejecutar_multi_grafica(
+        self,
+        sector: str,
+        modo_tiempo: str = "turno",
+        delta_minutos: int = 480,
+        max_gap_min: int = 5,
+        solo_control: bool = True,
+        graficar: bool = False,
+        save_sql: bool = True,
+        save_dir: Optional[str] = None,
+    ) -> None:
+        """
+        Analiza todas las señales y genera:
+        - Gráficas individuales por 'tabla' (si graficar=True).
+        - Dos gráficas únicas combinadas por horno con los patrones solicitados.
+
+        Combinaciones exactas:
+        - Horno 01-HCV001:
+            * Curvado+E  → Curvado y E1..E4
+            * Curvado+PC → Curvado y PC2, PC3, PC5
+        - Horno 01-HCV002:
+            * Curvado+E  → Curvado y E1..E3
+            * Curvado+PC → Curvado y PC1, PC2, PC3
+        """
+        # 1) Ventana temporal
+        ini, fin = self.resolver_ventana_tiempo(modo=modo_tiempo, delta_minutos=delta_minutos)
+        print(f"[INFO] Ventana TM → {modo_tiempo.upper()}: {ini} → {fin}")
+
+        # 2) Datos
+        df = self.obtener_datos_sensores(ini, fin, self.horno_id)
+        df = self._apply_excludes(df)
+        if df is None or df.empty:
+            print("[INFO] Sin datos")
+            return
+
+        req = {"tabla", "TIEMPO", "DATO"}
+        if not req.issubset(df.columns):
+            print("[WARN] Faltan columnas requeridas ['tabla','TIEMPO','DATO']")
+            return
+
+        if solo_control:
+            df = df[df["tabla"].astype(str).str.endswith("TemperaturaControl")]
+            if df.empty:
+                print("[INFO] Sin datos tras filtrado solo_control")
+                return
+
+        df = df.sort_values("TIEMPO").reset_index(drop=True)
+
+        # 3) Carpeta de salida
+        if save_dir:
+            os.makedirs(save_dir, exist_ok=True)
+
+        # 4) Análisis por tabla + opcional gráficos individuales
+        for tabla, g in df.groupby("tabla", sort=False):
+            self.df_datos = g.copy()
+            self.df_datos["TIEMPO_ORIGINAL"] = pd.to_datetime(self.df_datos["TIEMPO"])
+            self.df_datos["TIEMPO"] = pd.to_datetime(self.df_datos["TIEMPO"])
+            self.df_datos["TIEMPO_NUM"] = self.df_datos["TIEMPO"].view("int64")
+            self.start_date, self.end_date = ini, fin
+
+            self.analyze()
+
+            if graficar and save_dir:
+                self._plot_actual(titulo_extra=tabla, save_dir=save_dir)
+
+            desv_like = self._tm_to_desviaciones_like()
+            df_epi = self.agrupar_alertas_desviacion(desv_like, max_gap_min=max_gap_min)
+            if df_epi is not None and not df_epi.empty:
+                df_epi.insert(0, "tabla", tabla)
+
+            if save_sql:
+                print(f"[INFO] Subiendo {0 if df_epi is None else len(df_epi)} episodios TM (Mongo + SQL)...")
+                self._subir_mongo_sql(df_epi, sector=sector)
+            print("[INFO] Ejecución TM finalizada para tabla actual")
+
+        # 5) Combos exactos por horno
+        if not save_dir:
+            return
+        
+        hid = str(self.horno_id).strip().upper()
+        if hid.startswith("01-HCV001"):
+            combos = {
+                "Curvado+E":  ["Curvado", "E1", "E2", "E3", "E4"],
+                "Curvado+PC": ["Curvado", "PC2", "PC3", "PC4", "PC5"],
+            }
+        elif hid.startswith("01-HCV002"):
+            combos = {
+                "Curvado+E":  ["Curvado", "E1", "E2", "E3"],
+                "Curvado+PC": ["Curvado", "PC1", "PC2", "PC3"],
+            }
+        else:
+            combos = {
+                "Curvado+E":  ["Curvado", r"E\d+"],
+                "Curvado+PC": ["Curvado", r"PC\d+"],
+            }
+
+        self._plot_combos_from_df(df=df, save_dir=save_dir, combos=combos)
+
+
+
+    def _plot_actual(self, titulo_extra=None, save_dir=None):
+        """
+        Grafica la señal actual y guarda la imagen si se especifica save_dir.
+        Solo sanitiza el nombre del archivo, nunca el path completo.
+        """
+        if self.df_datos is None or self.df_datos.empty:
+            return
+
+        plt.figure(figsize=(14, 7))
+        plt.plot(
+            self.df_datos["TIEMPO_ORIGINAL"],
+            self.df_datos["DATO"],
+            label=titulo_extra or "Temperatura",
+            linewidth=1.5,
+        )
+        if self.inactive_under_threshold:
+            plt.scatter(
+                self.df_datos["TIEMPO_ORIGINAL"].iloc[self.inactive_under_threshold],
+                self.df_datos["DATO"].iloc[self.inactive_under_threshold],
+                label=f"Inactivos <{self.inactive_temp_threshold}°C",
+            )
+
+        titulo = f"{self.horno_id} - {titulo_extra}" if titulo_extra else f"{self.horno_id}"
+        plt.title(titulo)
+        plt.xlabel("Tiempo")
+        plt.ylabel("Temperatura (°C)")
+        plt.legend()
+        plt.grid(True)
+        plt.xticks(rotation=45)
+
+        if save_dir:
+            # Asegura carpeta existente
+            os.makedirs(save_dir, exist_ok=True)
+
+            # Sanitiza únicamente el nombre del archivo
+            base_name = f"{self.horno_id}_{(titulo_extra or 'signal')}"
+            base_name = re.sub(r"[^\w\-\+\.]", "_", base_name)  # espacios y raros → _
+            out_path = os.path.join(save_dir, f"{base_name}.png")
+
+            plt.savefig(out_path, bbox_inches="tight")
+            print(f"[INFO] Gráfico guardado en: {out_path}")
+
+
+class HornoContinuoAnalyzer(HornoBatchAnalyzer):
+    """
+    Analizador de “tiempos muertos” para hornos continuos.
+
+    Reutiliza la capa de datos y la lógica de inactividad del batch.
+    Desactiva el conteo de ciclos (no aplica en continuo) y expone el
+    mismo método `ejecutar(...)` para integrarse al flujo actual.
+    """
+
+    def __init__(
+        self,
+        horno_id: str,
+        temp_threshold: float = 500,
+        time_threshold_min: float = 300,
+        neighbors: int = 5,
+        inactive_temp_threshold: float = 80,
+        # En continuo no usamos ciclos, pero dejamos parámetros por compatibilidad
+        min_cycle_duration_hours: float = 0,
+        cycle_threshold_temp: float = 0,
+    ) -> None:
+        super().__init__(
+            horno_id=horno_id,
+            temp_threshold=temp_threshold,
+            time_threshold_min=time_threshold_min,
+            neighbors=neighbors,
+            inactive_temp_threshold=inactive_temp_threshold,
+            min_cycle_duration_hours=min_cycle_duration_hours,
+            cycle_threshold_temp=cycle_threshold_temp,
+        )
