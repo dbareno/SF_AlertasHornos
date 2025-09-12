@@ -33,72 +33,138 @@ Ejecutar alerta por mediciones insuficientes en modo test	python main.py GASP --
 """
 
 
-
 def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
     if opcion == "GASP":
-        alertaGASP=AuditorEsfuerzos(modo_test = modo_test, tipo_alerta = tipo_alerta)
+        alertaGASP = AuditorEsfuerzos(modo_test=modo_test, tipo_alerta=tipo_alerta)
         alertaGASP.ejecutar()
-    
-    elif opcion == 'AGUA':
-        alertaAGUA=AuditorPruebasAgua()
+
+    elif opcion == "AGUA":
+        alertaAGUA = AuditorPruebasAgua()
         alertaAGUA.ejecutar()
 
-    elif opcion == 'TEMP':
-        hornos = ['H1','H2']
+    elif opcion == "TEMP":
+        hornos = ["H1", "H2"]
         for horno in hornos:
             alertaTEMP = AuditorTemperaturaCurvado(horno)
             alertaTEMP.ejecutar()
-    
-    elif opcion == 'NEGATIVOS':
+
+    elif opcion == "NEGATIVOS":
         alerta_valores_negativos = AuditorValoresEsfuerzos()
         alerta_valores_negativos.ejecutar()
-    
-    elif opcion == 'PERDIDAS':
+
+    elif opcion == "PERDIDAS":
         print("Iniciando auditoría PERDIDAS")
-        hornos = ['H1','H2', "H10", "S1", "S2", "S3"]
+        hornos = ["H1", "H2", "H10", "S1", "S2", "S3"]
         for horno in hornos:
             print(f"Ejecutando para horno: {horno}")
             alerta_perdida_datos = AuditorPerdidaDatos(horno)
             alerta_perdida_datos.ejecutar()
-    
-    elif opcion == 'ACTUALIZAR':
+
+    elif opcion == "ACTUALIZAR":
         actualizador = ActualizadorAlertas()
         actualizador.ejecutar()
-    
-    elif opcion == 'AGUABB':
+
+    elif opcion == "AGUABB":
         auditor_blindado = AuditorPruebasAguaBlindado()
         auditor_blindado.ejecutar_blindado()
-    
-    elif opcion == 'piezas_gasp':
+
+    elif opcion == "piezas_gasp":
         piezas_gasp = BuscadorPiezasGASP()
         piezas_gasp.ejecutar_buscador_piezas_gasp()
 
-    elif opcion == 'alerta_temperatura':
+    elif opcion == "alerta_temperatura":
         alerta_temp = CicloTermicoAlertas()
-        #alerta_temp.ejecutar(modo_tiempo="delta", delta_minutos=420)
-        alerta_temp.ejecutar(modo_tiempo='turno')
-    
-    elif opcion == 'TM':
+        # alerta_temp.ejecutar(modo_tiempo="delta", delta_minutos=420)
+        alerta_temp.ejecutar(modo_tiempo="turno")
 
-        analyzer = HornoBatchAnalyzer(
-        horno_id='01-HCS01',
-        temp_threshold=2,
-        time_threshold_min=500,
-        inactive_temp_threshold=80
-        )
-        analyzer.print_results()
-        analyzer.plot_results()
+    elif opcion == "TM_BATCH":
+        sector_map = {
+            "01-HCS01": "S1",
+            "01-HCS02": "S2",
+            "01-HCS03": "S3",
+            "01-HCV10": "H10",
+        }
+        for horno in ["01-HCS01", "01-HCS02", "01-HCS03", "01-HCV10"]:
+            print(
+                f"[INFO] Analizando tiempos muertos para {sector_map.get(horno, horno)}"
+            )
+            analyzer = HornoBatchAnalyzer(
+                horno_id=horno,
+                temp_threshold=4,
+                time_threshold_min=500,
+                inactive_temp_threshold=80,
+            )
+            save_dir= r'C:\Users\dibareno\AGP GROUP\GRP - SGlass Smart Factory - COLOMBIA - Documentos\General\Reporte actividades\HORNOS'
+            analyzer.plot_results(save_path= f"{save_dir}/TM_{horno}.png")
+            analyzer.ejecutar(
+                modo_tiempo="turno", #turno / delta
+                max_gap_min=5,
+                sector=sector_map.get(horno, "Salida Hornos"),
+            )
 
-    elif opcion == 'CURV':
+    elif opcion == "TM_CONT":
+        sector_map = {
+            "01-HCV001": "H1",
+            "01-HCV002": "H2",
+        }
+        for horno in ["01-HCV001", "01-HCV002"]:
+            print(f"[INFO] Analizando tiempos muertos para {sector_map.get(horno, horno)}")
+            analyzer = HornoContinuoAnalyzer(
+                horno_id=horno,
+                temp_threshold=4,
+                time_threshold_min=300,
+                inactive_temp_threshold=590,
+            )
+            save_dir = r"C:\Users\dibareno\AGP GROUP\GRP - SGlass Smart Factory - COLOMBIA - Documentos\General\Reporte actividades\HORNOS"
+            analyzer.ejecutar_multi_grafica(
+                modo_tiempo="turno",
+                max_gap_min=5,
+                sector=sector_map.get(horno, horno),
+                solo_control=True,
+                graficar=True,
+                save_sql= True,
+                save_dir=save_dir
+            )
+
+
+    elif opcion == "CURV":
         alerta_curvaturas = AlertaCurvaturas()
         alerta_curvaturas.ejecutar()
+
+    
+    elif opcion == "TM24":
+        sector_map = {
+            "01-HCV001": "H1",
+            "01-HCV002": "H2",
+        }
+        for horno in ["01-HCV001", "01-HCV002"]:
+            print(f"[INFO] Analizando tiempos muertos para {sector_map.get(horno, horno)}")
+            analyzer = HornoContinuoAnalyzer(
+                horno_id=horno,
+                temp_threshold=5,
+                time_threshold_min=300,
+                inactive_temp_threshold=590,
+            )
+            save_dir = r"C:\Users\dibareno\AGP GROUP\GRP - SGlass Smart Factory - COLOMBIA - Documentos\General\Reporte actividades\HORNOS\24h"
+            analyzer.ejecutar_multi_grafica(
+                modo_tiempo="delta",
+                delta_minutos=1440,
+                max_gap_min=5,
+                sector=sector_map.get(horno, horno),
+                solo_control=True,
+                graficar=True,
+                save_sql=False,
+                save_dir=save_dir
+            )
 
 
 if __name__ == "__main__":
     import sys
 
     if len(sys.argv) < 2:
-        print("Uso: python main.py <OPCION> [--test] [--tipo=sin_medicion|medicion_insuficiente]")
+        print(
+            "Uso: python main.py <OPCION> [--test] [--tipo=sin_medicion|medicion_insuficiente]"
+        )
         sys.exit(1)
 
     opcion = sys.argv[1]
