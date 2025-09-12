@@ -20,26 +20,10 @@ class CicloTermicoAlertas:
         Inicializa el analizador con las credenciales de la base de datos.
         
         :param cred_path: Ruta al archivo .env con las credenciales
-        """
-        self.cred = r'data_loader\mantenimiento.env'
-        self.cred = dotenv_values(self.cred)
+        """        
         self.filtro_cabinas = filtro_cabinas
-        if not self.cred:
-            raise ValueError("No se pudo cargar el archivo de credenciales")
         self.carpeta_diagramas = r'C:\Users\dibareno\AGP GROUP\GRP - SGlass Smart Factory - COLOMBIA - Documentos\General\Reporte actividades\HORNOS'
-    
-    def conexion_sql(self, query):
-        """Conexión segura a SQL Server usando SQLAlchemy"""
-        connection_url = URL.create(
-            "mssql+pyodbc",
-            username=self.cred['MTTO_USER'],
-            password=self.cred['MTTO_PASSWORD'],
-            host=self.cred['MTTO_SERVER'],
-            database=self.cred['MTTO_DB'],
-            query={"driver": self.cred['MTTO_DRIVER'], "TrustServerCertificate": "yes"}
-        )
-        return pd.read_sql(query, create_engine(connection_url))
-    
+        
     def obtener_timestamp_turno_actual(self):
         ahora = datetime.now()  # Asume tz local (Colombia)
         dia_semana = ahora.weekday()  # 0=Lunes ... 6=Domingo
@@ -117,7 +101,7 @@ class CicloTermicoAlertas:
         """Obtiene y preprocesa datos de sensores"""
         print("[INFO] Obteniendo datos de sensores...")
         query = queries_tab(start_time, end_time, horno)
-        df = self.conexion_sql(query)
+        df = SqlUtilities.get_database_mtto(query)
         df = df.replace(0, np.nan)
         # Interpolar solo columnas numericas
         df = df.infer_objects(copy=False)
