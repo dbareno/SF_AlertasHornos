@@ -112,6 +112,7 @@ class HornoBatchAnalyzer:
         inactive_temp_threshold: float = 80,
         min_cycle_duration_hours: float = 10,
         cycle_threshold_temp: float = 60,
+        inactive_temp_min_threshold: float = 150,
     ) -> None:
         # Configuración principal
         self.SCALE_MAP = {"01-HCV001": 0.1, "H1": 0.1}
@@ -125,7 +126,8 @@ class HornoBatchAnalyzer:
         self.temp_threshold: float = float(temp_threshold)
         self.time_threshold: float = float(time_threshold_min) * 60.0 * 1e9  # min → ns
         self.neighbors: int = int(neighbors)
-        self.inactive_temp_threshold: float = float(inactive_temp_threshold)
+        self.inactive_temp_threshold: float = float(inactive_temp_threshold)  # upper bound
+        self.inactive_temp_min_threshold: float = float(inactive_temp_min_threshold)  # lower bound
         self.min_cycle_duration: timedelta = timedelta(hours=min_cycle_duration_hours)
         self.cycle_threshold_temp: float = float(cycle_threshold_temp)
 
@@ -406,16 +408,22 @@ class HornoBatchAnalyzer:
 
     def detect_inactive_points(self) -> None:
         """
-        Detecta puntos inactivos por estabilidad local en temperatura y tiempo.
+        Detect inactive points by local stability in temperature and time.
 
-        Criterio
-        --------
-        Un índice i es “estable” si:
-        - Tiene vecinos en ambos lados (cantidad = `neighbors`).
-        - max(|ΔT con vecinos|) < `temp_threshold`.
-        - max(|Δt con vecinos|) < `time_threshold` (ns).
+        Stability rule:
+        Index i is “stable” if it has at least one neighbor on each side
+        (count = self.neighbors) and ALL those neighbors satisfy:
+            |ΔT| < self.temp_threshold  AND  |Δt| < self.time_threshold (ns)
 
-        Se marca “inactivo” si además T[i] < `inactive_temp_threshold`.
+        Inactivity rule:
+        If a lower bound is provided (self.inactive_temp_min_threshold),
+        mark as inactive when  low <= T[i] <= high.
+        Otherwise, use the legacy rule T[i] < high (self.inactive_temp_threshold).
+
+        Side effects:
+        - Populates self.inactive_points (indices stable by neighborhood)
+        - Populates self.inactive_under_threshold (subset within temperature band)
+        - Updates aggregate times via self.calculate_inactive_time()
         """
         self.inactive_points = []
         self.inactive_under_threshold = []
@@ -431,15 +439,16 @@ class HornoBatchAnalyzer:
             left_start, left_end = max(0, i - self.neighbors), i
             right_start, right_end = i + 1, min(n, i + 1 + self.neighbors)
 
-            # Debe haber al menos un vecino a cada lado.
+            # Need at least one neighbor on each side
             if left_end - left_start == 0 or right_end - right_start == 0:
                 continue
 
             current_temp = float(datos_temp[i])
+            current_time = int(datos_time[i])
+
             temp_diff_left = np.abs(datos_temp[left_start:left_end] - current_temp)
             temp_diff_right = np.abs(datos_temp[right_start:right_end] - current_temp)
 
-            current_time = int(datos_time[i])
             time_diff_left = np.abs(datos_time[left_start:left_end] - current_time)
             time_diff_right = np.abs(datos_time[right_start:right_end] - current_time)
 
@@ -451,14 +460,31 @@ class HornoBatchAnalyzer:
             ):
                 self.inactive_points.append(i)
 
-        # Subconjunto por umbral de temperatura.
-        self.inactive_under_threshold = [
-            i
-            for i in self.inactive_points
-            if float(self.df_datos["DATO"].iloc[i]) < self.inactive_temp_threshold
-        ]
+        # Temperature band selection
+        lo = getattr(self, "inactive_temp_min_threshold", None)
+        hi = float(self.inactive_temp_threshold)
+
+        # If misconfigured (lo > hi), swap to keep a valid band
+        if lo is not None:
+            lo = float(lo)
+            if lo > hi:
+                lo, hi = hi, lo
+
+        if lo is None:
+            # Legacy behavior: inactive if T < high
+            self.inactive_under_threshold = [
+                i for i in self.inactive_points
+                if float(self.df_datos["DATO"].iloc[i]) < hi
+            ]
+        else:
+            # Band behavior: inactive if low <= T <= high
+            self.inactive_under_threshold = [
+                i for i in self.inactive_points
+                if lo <= float(self.df_datos["DATO"].iloc[i]) <= hi
+            ]
 
         self.calculate_inactive_time()
+
 
     def calculate_inactive_time(self) -> None:
         """
@@ -778,18 +804,15 @@ class HornoBatchAnalyzer:
     # ===== Conversión TM → “desviaciones” (formato esperado por agrupar_alertas_desviacion) =====
     def _tm_to_desviaciones_like(self) -> pd.DataFrame:
         """
-        Convierte los puntos inactivos a un DataFrame “desviaciones”.
+        Convert inactive points into a “desviaciones-like” DataFrame.
 
-        Retorna
-        -------
-        pandas.DataFrame
-            Columnas: ['TIEMPO','señal_control','tipo_alerta','desviacion',
-            'DATO_setpoint','DATO_control'].
+        Output columns:
+        ['TIEMPO','señal_control','tipo_alerta','desviacion',
+        'DATO_setpoint','DATO_control']
 
-        Notas
-        -----
-        - Usa `inactive_temp_threshold` como “setpoint” sintético para formar la desviación.
-        - Si no hay puntos inactivos, retorna DataFrame vacío con el esquema esperado.
+        Setpoint logic:
+        - If a [low, high] band is configured, use the midpoint as DATO_setpoint.
+        - Otherwise, use the upper threshold (legacy behavior).
         """
         cols = [
             "TIEMPO",
@@ -799,28 +822,40 @@ class HornoBatchAnalyzer:
             "DATO_setpoint",
             "DATO_control",
         ]
+
         if self.df_datos is None or not self.inactive_under_threshold:
             return pd.DataFrame(columns=cols)
 
         base = self.df_datos.iloc[self.inactive_under_threshold].copy()
         base["TIEMPO"] = pd.to_datetime(base["TIEMPO"])
-        senial = (
-            str(base["tabla"].iloc[0])
-            if "tabla" in base.columns
-            else f"{self.horno_id}_TemperaturaControl"
-        )
+
+        # Signal name for reporting
+        if "tabla" in base.columns and not base["tabla"].empty:
+            senial = str(base["tabla"].iloc[0])
+        else:
+            senial = f"{self.horno_id}_TemperaturaControl"
+
         base["señal_control"] = senial
         base["tipo_alerta"] = "TIEMPO_MUERTO"
         base["DATO_control"] = base["DATO"].astype(float)
-        base["DATO_setpoint"] = float(
-            self.inactive_temp_threshold
-        )  # umbral de inactividad como “SP”
-        base["desviacion"] = (
-            base["DATO_control"] - base["DATO_setpoint"]
-        )  # negativa cuando está por debajo
+
+        # Compute setpoint from band or upper threshold
+        lo = getattr(self, "inactive_temp_min_threshold", None)
+        hi = float(self.inactive_temp_threshold)
+
+        if lo is not None:
+            lo = float(lo)
+            if lo > hi:
+                lo, hi = hi, lo
+            sp = (lo + hi) / 2.0
+        else:
+            sp = hi
+
+        base["DATO_setpoint"] = float(sp)
+        base["desviacion"] = base["DATO_control"] - base["DATO_setpoint"]
+
         return base[cols]
 
-    # ===== Inserción Mongo + SQL (mismo patrón que usas en CicloTermicoAlertas) =====
 
     @staticmethod
     def _obtener_id_mongo_alerta(filtro_sector: str = "Salida Hornos"):
@@ -1199,7 +1234,13 @@ class HornoBatchAnalyzer:
             if df_epi is not None and not df_epi.empty:
                 df_epi.insert(0, "tabla", tabla)
 
-            if send_wha and img_path and df_epi is not None and not df_epi.empty:
+            if (
+                send_wha
+                and img_path
+                and df_epi is not None
+                and not df_epi.empty
+                and datetime.today().weekday() != 6  # excluir domingo
+            ):
                 container_route = self.copy_to_container(img_path)
                 self.enviar_whatsapp(df_epi=df_epi,
                                      horno_id=self.horno_id,
@@ -1329,6 +1370,8 @@ class HornoContinuoAnalyzer(HornoBatchAnalyzer):
         # En continuo no usamos ciclos, pero dejamos parámetros por compatibilidad
         min_cycle_duration_hours: float = 0,
         cycle_threshold_temp: float = 0,
+        inactive_temp_min_threshold=200
+        
     ) -> None:
         super().__init__(
             horno_id=horno_id,
@@ -1338,4 +1381,5 @@ class HornoContinuoAnalyzer(HornoBatchAnalyzer):
             inactive_temp_threshold=inactive_temp_threshold,
             min_cycle_duration_hours=min_cycle_duration_hours,
             cycle_threshold_temp=cycle_threshold_temp,
+            inactive_temp_min_threshold=inactive_temp_min_threshold
         )
