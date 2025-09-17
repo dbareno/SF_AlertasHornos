@@ -41,6 +41,7 @@ from typing import List, Optional, Tuple
 import matplotlib.pyplot as plt
 import pandas as pd
 import numpy as np
+import subprocess
 import re
 import os
 
@@ -887,7 +888,6 @@ class HornoBatchAnalyzer:
                 },
                 col,
             )
-
             # SQL
             last_id = HornoBatchAnalyzer._obtener_id_mongo_alerta(sector)
             fecha_str = t1.strftime("%Y-%m-%d %H:%M:%S")
@@ -903,85 +903,66 @@ class HornoBatchAnalyzer:
                         0,
                         '{fecha_str}',
                         NULL,
-                        '{str(last_id)}')
+                        '{last_id}')
             """
-            #SqlUtilities.insert_database_sf(q)
+            SqlUtilities.insert_database_sf(q)
 
 
 
-    def enviar_whatsapp(self) -> None:
+    def enviar_whatsapp(
+        self,
+        df_epi: pd.DataFrame,
+        horno_id: str,
+        ini_str: str,
+        fin_str: str,
+        ruta_archivo: str = None,
+        url_archivo: str = None,
+    ) -> None:
         """
-        Envía una notificación por WhatsApp incluyendo el nombre de la tabla SQL.
-
-        Lógica:
-        - Si existe self.df_resultados y trae columna 'tabla', usa los nombres únicos
-        de tabla detectados en los episodios.
-        - Si no existe self.df_resultados, intenta tomar la primera tabla desde
-        self.df_datos['tabla'].
-        - Mensaje incluye el/los nombres de tabla en el encabezado y en cada línea.
-
-        Requisitos esperados de self.df_resultados (si existe):
-        - Columnas: ['tabla', 'duracion'] o 'duracion_min' (en minutos). Se admite
-        un objeto timedelta en 'duracion', en cuyo caso se convierte a minutos.
+        Envía notificación por WhatsApp.
+        - 'imagenes' puede ser ruta (str) o lista de rutas locales para adjuntar.
+        - 'url_archivo' permite adjuntar por URL alternativa.
         """
-        # 1) Determinar tablas involucradas
-        tablas_detectadas = []
+        
+        """
+        Construye el texto de alerta usando df_epi.
+        Espera columnas: ['tabla','señal_control','tipo_alerta','ZONA',
+                        't_inicio','t_fin','duracion_min','n_puntos',
+                        'desviacion_max','desviacion_prom','setpoint_prom',
+                        'control_max','control_min'] (si faltan, se omiten).
+        """
+        if df_epi is None or df_epi.empty:
+            return f"ALERTA TIEMPO MUERTO\nHorno: {horno_id}\nSin episodios entre {ini_str} y {fin_str}"
 
-        if hasattr(self, "df_resultados") and self.df_resultados is not None and not self.df_resultados.empty:
-            if "tabla" in self.df_resultados.columns:
-                tablas_detectadas = (
-                    self.df_resultados["tabla"].astype(str).dropna().unique().tolist()
-                )
-        # Fallback: tomar la tabla desde los datos cargados de la señal actual
-        if not tablas_detectadas and getattr(self, "df_datos", None) is not None:
-            if not self.df_datos.empty and "tabla" in self.df_datos.columns:
-                tablas_detectadas = [str(self.df_datos["tabla"].iloc[0])]
+        # Totales
+        total_min = float(pd.to_numeric(df_epi.get("duracion_min", 0), errors="coerce").fillna(0).sum())
 
-        if not tablas_detectadas:
-            # Nada que reportar si no hay tablas
-            return
-
-        # 2) Encabezado con el/los nombres de tabla
-        if len(tablas_detectadas) == 1:
-            titulo_tablas = f"tabla SQL: {tablas_detectadas[0]}"
+        # Cabinas
+        cols = set(df_epi.columns)
+        if "tabla" in cols:
+            cabinas = (df_epi["tabla"].astype(str).dropna().unique().tolist())
+        elif "señal_control" in cols:
+            cabinas = (df_epi["señal_control"].astype(str).dropna().unique().tolist())
         else:
-            titulo_tablas = "tablas SQL: " + ", ".join(sorted(tablas_detectadas))
+            cabinas = ["N/D"]
 
-        header = (
-            f"ALERTA TIEMPO MUERTO\n"
-            f"Horno: {self.horno_id}\n"
-            f"Cabina: durante el último turno\n"
-            f"{titulo_tablas}\n\n"
-        )
+        cabina_str = cabinas[0] if len(cabinas) == 1 else ", ".join(sorted(cabinas))
 
-        # 3) Construcción de líneas por episodio (si self.df_resultados existe)
-        lines = []
-        if hasattr(self, "df_resultados") and self.df_resultados is not None and not self.df_resultados.empty:
-            # Admite 'duracion' como timedelta o 'duracion_min' ya en minutos
-            usar_duracion_min = "duracion_min" in self.df_resultados.columns
-            for i, row in enumerate(self.df_resultados.itertuples(index=False), start=1):
-                tabla = getattr(row, "tabla", tablas_detectadas[0])
-                if usar_duracion_min:
-                    dur_min = float(getattr(row, "duracion_min", 0.0))
-                else:
-                    # row.duracion puede ser timedelta o segundos; normalizar
-                    duracion = getattr(row, "duracion", None)
-                    if hasattr(duracion, "total_seconds"):
-                        dur_min = round(duracion.total_seconds() / 60.0, 1)
-                    else:
-                        # Si viene en minutos ya numérico
-                        dur_min = round(float(duracion), 1) if duracion is not None else 0.0
-                lines.append(f"{i}) Tabla: {tabla} | Tiempo perdido: {dur_min} min")
-        else:
-            # Sin df_resultados: mensaje simple por tabla detectada
-            for i, t in enumerate(tablas_detectadas, start=1):
-                lines.append(f"{i}) Tabla: {t} | Tiempo perdido: no disponible")
+        body = "\n".join([
+            "ALERTA TIEMPO MUERTO",
+            f"Horno: {horno_id}",
+            f"Cabina: {cabina_str}",
+            f"Ventana: {ini_str} → {fin_str}",
+            f"Minutos totales: {total_min:.1f}",
+        ])
+        # 2) Bot y normalización de adjuntos
+        bot = BotWhatsapp(grupo="Pruebas Whats auto")
 
-        mensaje = header + "\n".join(lines)
+        # 3) Envío con prioridad: adjuntos locales -> URL -> solo texto
+        bot.enviar_mensaje(texto=body, ruta_archivo_local=ruta_archivo)
 
-        # 4) Envío
-        bot = BotWhatsapp(grupo="Alertas Hornos")
-        bot.enviar_mensaje(mensaje)
+
+
 
 
     # ===== Ejecutar: resuelve ventana, carga datos, analiza, agrupa y sube =====
@@ -991,6 +972,7 @@ class HornoBatchAnalyzer:
         delta_minutos: int = 480,
         max_gap_min: int = 5,
         sector: str = "Salida Hornos",
+        save_sql: bool = True
     ):
         """
         Pipeline “una señal” (primera `tabla` del DataFrame).
@@ -1043,8 +1025,9 @@ class HornoBatchAnalyzer:
             print("[INFO] No hay episodios TM para reportar")
             return
 
-        print(f"[INFO] Subiendo {len(df_epi)} episodios TM (Mongo + SQL)...")
-        #self._subir_mongo_sql(df_epi, sector=sector)
+        if save_sql:
+            print(f"[INFO] Subiendo {len(df_epi)} episodios TM (Mongo + SQL)...")
+            self._subir_mongo_sql(df_epi, sector=sector)
         print("[INFO] Enviando Mensaje por Whatsapp")
         #self.enviar_whatsapp()
         print("[INFO] Ejecución TM finalizada")
@@ -1121,6 +1104,7 @@ class HornoBatchAnalyzer:
                         df_one["DATO"].iloc[idx],
                         s=25,
                         marker="x",
+                        c="black",
                         label=f"{tname}",
                         zorder=5,
                     )
@@ -1153,6 +1137,7 @@ class HornoBatchAnalyzer:
         graficar: bool = False,
         save_sql: bool = True,
         save_dir: Optional[str] = None,
+        send_wha: bool = True
     ) -> None:
         """
         Analiza todas las señales y genera:
@@ -1206,12 +1191,22 @@ class HornoBatchAnalyzer:
             self.analyze()
 
             if graficar and save_dir:
-                self._plot_actual(titulo_extra=tabla, save_dir=save_dir)
+                img_path = self._plot_actual(titulo_extra=tabla, save_dir=save_dir)
 
             desv_like = self._tm_to_desviaciones_like()
             df_epi = self.agrupar_alertas_desviacion(desv_like, max_gap_min=max_gap_min)
+            self.episodios_whatsapp = df_epi
             if df_epi is not None and not df_epi.empty:
                 df_epi.insert(0, "tabla", tabla)
+
+            if send_wha and img_path and df_epi is not None and not df_epi.empty:
+                container_route = self.copy_to_container(img_path)
+                self.enviar_whatsapp(df_epi=df_epi,
+                                     horno_id=self.horno_id,
+                                     ini_str=ini,
+                                     fin_str=fin,
+                                     ruta_archivo=container_route
+                                     )
 
             if save_sql:
                 print(f"[INFO] Subiendo {0 if df_epi is None else len(df_epi)} episodios TM (Mongo + SQL)...")
@@ -1283,7 +1278,36 @@ class HornoBatchAnalyzer:
             out_path = os.path.join(save_dir, f"{base_name}.png")
 
             plt.savefig(out_path, bbox_inches="tight")
-            print(f"[INFO] Gráfico guardado en: {out_path}")
+
+        return os.path.abspath(out_path) if out_path else None
+
+    def copy_to_container(self,
+                        local_path: str,
+                        container: str = "ms_botwhatsapp-ms-bot-whatsapp-1",
+                        container_base: str = "/app/imagenes") -> str:
+        """
+        Copia un archivo del host al contenedor y retorna la ruta interna.
+        - local_path: ruta en Windows donde guardaste el PNG.
+        - container: nombre del contenedor que ya está corriendo.
+        - container_base: base interna (/app/imagenes[/subcarpeta]).
+        """
+        if not os.path.isfile(local_path):
+            raise FileNotFoundError(f"No existe en host: {local_path}")
+
+        # Usa el último segmento del save_dir como subcarpeta (1H, 24H, etc.)
+        subdir = os.path.basename(os.path.dirname(local_path))
+        target_dir = os.path.join(container_base, subdir).replace("\\", "/")
+
+        # Crea carpeta dentro del contenedor
+        subprocess.run(["docker", "exec", container, "mkdir", "-p", target_dir], check=True)
+
+        # Copia el archivo
+        dest_spec = f"{container}:{target_dir.rstrip('/')}/{os.path.basename(local_path)}"
+        subprocess.run(["docker", "cp", local_path, dest_spec], check=True)
+
+        return f"{target_dir.rstrip('/')}/{os.path.basename(local_path)}"
+    
+
 
 
 class HornoContinuoAnalyzer(HornoBatchAnalyzer):
