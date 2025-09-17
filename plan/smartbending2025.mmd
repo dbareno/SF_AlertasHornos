@@ -13,50 +13,105 @@ gantt
   axisFormat  %d/%m
   excludes    weekends
 
-  section  
+  %% ----------------------------------------
+  %% Inicio
+  %% ----------------------------------------
+  section
   _Inicio proyecto_ :done, milestone, 2025-07-01, 0d
 
+  %% ----------------------------------------
+  %% Alertas por WhatsApp
+  %% ----------------------------------------
   section Alertas Whatsapp
-  Identificacion de API :done, x0, 2025-07-03, 3d
-  Creación de lógica  :done, x1, after x0, 5d
-  Implementacion docker :done, x2, after x1, 3d
-  Liberación API :done, milestone, x3, after x2, 2d
+  Identificacion de API (servicio a usar) :done, x0, 2025-07-03, 3d
+  Creación de lógica (reglas de envío)  :done, x1, after x0, 5d
+  Implementacion docker (empaque y despliegue) :done, x2, after x1, 3d
+  Liberación API (lista para usar) :done, milestone, x3, after x2, 2d
 
+  %% ----------------------------------------
+  %% Alertas de proceso (calidad y parámetros)
+  %% ----------------------------------------
   section Alertas proceso (yield)
-  Alerta GASP :done, a1, 2025-09-08, 1d
+  Alerta GASP :done, a1, 2025-07-21, 1d
   Alerta H2O :done, a2, after a1, 1d
   Alerta Negativos GASP :done, a3, after a2, 1d
   Alerta Pérdida de Datos :done, a4, after a3, 1d
   Alerta Desviacion Temperatura :done, a5, after a4, 1d
-  Alerta Tiempos Muertos :done, a6, after a5, 1d
-  Alerta Curvatura FT :done, a7, after a6, 1d
+  Alerta Curvatura FT :done, a6, after a5, 1d
 
+  %% ----------------------------------------
+  %% Alertas de productividad
+  %% ----------------------------------------
+  section Alertas productividad
+  Alerta Tiempos Muertos (resumen) :done, b1, after a6, 1d
+  Alerta Tiempos Muertos Dia a Dia :done, b2, after b1, 1d
+  Alerta Tiempos Muertos Hora a Hora :done, b3, after b2, 1d
+  Flujo PowerAPP (envio de correos e imagenes) :done, b4, after b3, 2d
+  Liberación Gestor alertas :done ,milestone, after b4, 0d
 
+  %% ----------------------------------------
+  %% Gestor de alertas
+  %% ----------------------------------------
+  section Gestor de alertas
+  Creación de flujo para gestor  :done, c1, after b1, 1d
+  Creación de powerAPP :done, milestone, after c1, 0d
+  Creación de BI (tableros) :active, c2, after  b4, 2d
+  Despliegue y validaciones :milestone, after c2, 0d
 
-  section Desarrollo Power APP
-  Creacion tablas(DB) :done, b1, after a1, 1d
-  Frontend (IG)   :done, b2, after a1, 2d
-  PowerAPP funcional(IG) :done ,milestone, after b1, 0d
-  
+  %% ----------------------------------------
+  %% Datos y gobierno para el agente
+  %% ----------------------------------------
+  section Datos y gobierno para el agente
+  Catálogo de eventos (campos estandar) :e0, after c2, 3d
+  Diccionario de datos (definiciones) :e1, after e0, 3d
+  Dataset de dialogos (entrenar y probar) :e2, after e1, 4d
+  Aprobación de gobierno de datos :milestone, e3, after e2, 0d
 
-  section Cargues Automáticos
-  Logica Cargues SAP(DB)  :done, c1, after b1, 1d
-  Cargue funcional (DB) :done, milestone, after c1, 0d
-  Pruebas (DB, IG, JM) :active, c2, 2025-09-15, 2d
-  Despliegues(IG, JM)    :c3, after c2, 2d
-  Uso continuo app H2 :milestone, after c3, 0d
+  %% ----------------------------------------
+  %% Creación del Agente Virtual
+  %% ----------------------------------------
+  section Creación Agente Virtual
+  Definición de casos por rol (que necesita cada perfil) :v1, after e3, 2d
+  Políticas de decisión y umbrales (cuando recomendar acciones) :v2, after v1, 2d
+  Diseño de dialogos (preguntas y respuestas tipicas) :v3, after v2, 7d
+  Conectores de datos (SQL Server, MongoDB, APIs) :v4, after v3, 3d
+  Capa de contexto (turno, maquina, orden) :v5, after v4, 5d
+  Motor de decisiones (reglas + plantillas de accion) :v6, after v5, 6d
+  Base de conocimiento (SOP, manuales, FAQs) :v7, after v5, 4d
+  Herramientas del agente (KPIs, tickets, evidencias) :v8, after v6, 3d
+  Integración con Gestor/PowerApp :v9, after v8, 2d
+  Integración con WhatsApp/Teams/Web/BI :v10, after v9, 2d
+  Seguridad y auditoria (trazabilidad) :v11, after v10, 5d
+  MVP del agente aprobado :milestone, v12, after v11, 0d
 
-  section Condicionales de carga
-  Identificacion de cargues(IG, JM) :done, d1, after a2, 3d
-  Logica de cargues correctos(IG, JM) :d2, 2025-09-17, 7d
-  OK/NO OK cargues(IG, JM) :milestone, after d2, 0d
+  %% ----------------------------------------
+  %% Hito de demostracion
+  %% ----------------------------------------
+  section DEMO PRESENTACION 19
+  Demo smart Bending 2025 :milestone, d1, 2025-10-19, 0d
 
-  section Bloqueo puertas
-  identificación metodo de bloqueo (JCM) :e1, after c2, 4d
-  tabla para lectura de ok/no ok (DB) :e2, after e1, 1d
-  logica escritura/lectura registro plc (JCM) :e3, after e2, 2d
-  logica bloqueo puertas plc (JCM) :e4, after e3, 2d
-  bloqueo funcional :milestone, after e4, 0d
+  %% ----------------------------------------
+  %% Evaluación y mejora continua
+  %% ----------------------------------------
+  section Evaluación y mejora continua del agente
+  Pruebas con casos reales y simulados :q1, after v12, 3d
+  Metricas (precision, latencia, cobertura, satisfaccion) :q2, after q1, 2d
+  Feedback de usuarios (operarios y proceso) :q3, after q2, 3d
+  A/B por canal y ajuste de reglas :q4, after q3, 3d
+  Go-Live controlado (1 linea) :milestone, q5, after q4, 0d
+  Despliegue progresivo :q6, after q5, 3d
 
-  section pruebas de funcionamiento
-  seguimiento de bloqueos H2 :f1, after e4, 5d
+  %% ----------------------------------------
+  %% Gestión del cambio y capacitación
+  %% ----------------------------------------
+  section Gestión del cambio y capacitación
+  Manuales rapidos por rol :g1, after v10, 2d
+  Capacitacion operarios y administrativos :g2, after g1, 7d
+  Responsables de primera respuesta :g3, after g2, 2d
+  SLA y canal de soporte :g4, after g3, 3d
+
+  %% ----------------------------------------
+  %% Cierre
+  %% ----------------------------------------
+  section
+  _Fin de proyecto_ :milestone, 2025-09-05, 0d
