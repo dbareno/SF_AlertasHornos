@@ -84,7 +84,7 @@ def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
             "01-HCS03": "S3",
             "01-HCV10": "H10",
         }
-        for horno in ["01-HCS01", "01-HCS02", "01-HCS03", "01-HCV10"]:
+        for horno in ["01-HCS01", "01-HCS02", "01-HCS03", "01-HCV10"]: 
             print(
                 f"[INFO] Analizando tiempos muertos para {sector_map.get(horno, horno)}"
             )
@@ -100,6 +100,7 @@ def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
                 modo_tiempo="turno", #turno / delta
                 max_gap_min=5,
                 sector=sector_map.get(horno, "Salida Hornos"),
+                save_sql=False
             )
 
     elif opcion == "TM_CONT":
@@ -123,7 +124,8 @@ def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
                 solo_control=True,
                 graficar=True,
                 save_sql= True,
-                save_dir=save_dir
+                save_dir=save_dir,
+                send_wha=False
             )
 
 
@@ -141,20 +143,47 @@ def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
             print(f"[INFO] Analizando tiempos muertos para {sector_map.get(horno, horno)}")
             analyzer = HornoContinuoAnalyzer(
                 horno_id=horno,
-                temp_threshold=5,
-                time_threshold_min=300,
+                temp_threshold=4,
+                time_threshold_min=200,
                 inactive_temp_threshold=590,
             )
             save_dir = r"C:\Users\dibareno\AGP GROUP\GRP - SGlass Smart Factory - COLOMBIA - Documentos\General\Reporte actividades\HORNOS\24h"
             analyzer.ejecutar_multi_grafica(
                 modo_tiempo="delta",
-                delta_minutos=1440,
+                delta_minutos=1440, #1440
                 max_gap_min=5,
                 sector=sector_map.get(horno, horno),
                 solo_control=True,
                 graficar=True,
                 save_sql=False,
-                save_dir=save_dir
+                save_dir=save_dir,
+                send_wha=False
+            )
+    
+    elif opcion == "TM_HORA":
+        sector_map = {
+            "01-HCV001": "H1",
+            "01-HCV002": "H2",
+        }
+        for horno in ["01-HCV001", "01-HCV002"]:
+            print(f"[INFO] Analizando tiempos muertos para {sector_map.get(horno, horno)}")
+            analyzer = HornoContinuoAnalyzer(
+                horno_id=horno,
+                temp_threshold=4,
+                time_threshold_min=200,
+                inactive_temp_threshold=590,
+            )
+            save_dir = r"C:\Users\dibareno\AGP GROUP\GRP - SGlass Smart Factory - COLOMBIA - Documentos\General\Reporte actividades\HORNOS\1H"
+            analyzer.ejecutar_multi_grafica(
+                modo_tiempo="delta",
+                delta_minutos=60,
+                max_gap_min=5,
+                sector=sector_map.get(horno, horno),
+                solo_control=True,
+                graficar=True,
+                save_sql=False,
+                save_dir=save_dir,
+                send_wha=True
             )
 
 
