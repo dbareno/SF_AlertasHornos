@@ -956,7 +956,7 @@ class HornoBatchAnalyzer:
             f"Minutos totales: {total_min:.1f}",
         ])
         # 2) Bot y normalización de adjuntos
-        bot = BotWhatsapp(grupo="Pruebas Whats auto")
+        bot = BotWhatsapp(grupo="Alertas Hornos")
 
         # 3) Envío con prioridad: adjuntos locales -> URL -> solo texto
         bot.enviar_mensaje(texto=body, ruta_archivo_local=ruta_archivo)
