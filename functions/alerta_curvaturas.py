@@ -98,7 +98,8 @@ class AlertaCurvaturas:
         
         remitente = "pcplanta@agpglass.com"
         password = "AGPglass2021"
-        destinatario = ['jcmartinez@agpglass.com', 'lcantillo@agpglass.com']#,
+        destinatario = ['dbareno@agpglass.com']
+                        #'jcmartinez@agpglass.com', 'lcantillo@agpglass.com']#,
                         # 'iguerra@agpglass.com', 'jubojaca@agpglass.com', 
                         # 'ltovar@agpglass.com']#, 'mcastiblanco@agpglass.com']
 
@@ -263,11 +264,11 @@ class AlertaCurvaturas:
             print("[INFO] Generando alerta en MongoDB y SQL")
             self.generar_alerta_agrupada_mongo(df_fuera_estandar)
 
-            self.enviar_reporte(df_fuera_estandar, alerta_encontrada)
+            #self.enviar_reporte(df_fuera_estandar, alerta_encontrada)
 
             df_str = self.df_a_texto_personalizado(df_fuera_estandar, lbl_msj='SALH')
             bot = BotWhatsapp(grupo="Gestión Hornos")
-            bot.enviar_mensaje(df_str)
+            #bot.enviar_mensaje(df_str)
 
         if not alerta_encontrada:
             print("[INFO] No se encontraron alertas")
