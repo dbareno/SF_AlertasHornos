@@ -1,0 +1,62 @@
+---
+    config:
+        theme: forest
+        gantt:
+            useWidth: 1500
+            rightPadding: 0
+            topAxis: true  #false
+            numberSectionStyles: 2
+---
+gantt
+  title Planeación SmartBeniding 2025 PENDIENTE
+  dateFormat  YYYY-MM-DD
+  axisFormat  %d/%m
+  excludes    weekends
+
+  section  
+  _Inicio proyecto_ :done, milestone, 2025-07-01, 0d
+
+  section Alertas Whatsapp
+  Identificacion de API :done, x0, 2025-07-03, 3d
+  Creación de lógica  :done, x1, after x0, 5d
+  Implementacion docker :done, x2, after x1, 3d
+  Liberación API :done, milestone, x3, after x2, 2d
+
+  section Alertas proceso (yield)
+  Alerta GASP :done, a1, 2025-09-08, 1d
+  Alerta H2O :done, a2, after a1, 1d
+  Alerta Negativos GASP :done, a3, after a2, 1d
+  Alerta Pérdida de Datos :done, a4, after a3, 1d
+  Alerta Desviacion Temperatura :done, a5, after a4, 1d
+  Alerta Tiempos Muertos :done, a6, after a5, 1d
+  Alerta Curvatura FT :done, a7, after a6, 1d
+
+
+
+  section Desarrollo Power APP
+  Creacion tablas(DB) :done, b1, after a1, 1d
+  Frontend (IG)   :done, b2, after a1, 2d
+  PowerAPP funcional(IG) :done ,milestone, after b1, 0d
+  
+
+  section Cargues Automáticos
+  Logica Cargues SAP(DB)  :done, c1, after b1, 1d
+  Cargue funcional (DB) :done, milestone, after c1, 0d
+  Pruebas (DB, IG, JM) :active, c2, 2025-09-15, 2d
+  Despliegues(IG, JM)    :c3, after c2, 2d
+  Uso continuo app H2 :milestone, after c3, 0d
+
+  section Condicionales de carga
+  Identificacion de cargues(IG, JM) :done, d1, after a2, 3d
+  Logica de cargues correctos(IG, JM) :d2, 2025-09-17, 7d
+  OK/NO OK cargues(IG, JM) :milestone, after d2, 0d
+
+  section Bloqueo puertas
+  identificación metodo de bloqueo (JCM) :e1, after c2, 4d
+  tabla para lectura de ok/no ok (DB) :e2, after e1, 1d
+  logica escritura/lectura registro plc (JCM) :e3, after e2, 2d
+  logica bloqueo puertas plc (JCM) :e4, after e3, 2d
+  bloqueo funcional :milestone, after e4, 0d
+
+  section pruebas de funcionamiento
+  seguimiento de bloqueos H2 :f1, after e4, 5d

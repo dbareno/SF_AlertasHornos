@@ -1,0 +1,51 @@
+---
+    config:
+        theme: forest
+        gantt:
+            useWidth: 1500
+            rightPadding: 0
+            topAxis: true  #false
+            numberSectionStyles: 2
+---
+gantt
+  title Planeación cargues horno 2
+  dateFormat  YYYY-MM-DD
+  axisFormat  %d/%m
+  excludes    weekends
+
+  section  
+  _Inicio proyecto_ :done, milestone, 2025-09-05, 0d
+
+  section Requerimientos
+  Flujo de cargues (DB, JM, IG) :done, a1, 2025-09-08, 1d
+  Mockup app(DB, IG) :done, a2, after a1, 1d
+
+
+
+  section Desarrollo Power APP
+  Creacion tablas(DB) :done, b1, after a1, 1d
+  Frontend (IG)   :done, b2, after a1, 2d
+  PowerAPP funcional(IG) :done ,milestone, after b1, 0d
+  
+
+  section Cargues Automáticos
+  Logica Cargues SAP(DB)  :done, c1, after b1, 1d
+  Cargue funcional (DB) :done, milestone, after c1, 0d
+  Pruebas (DB, IG, JM) :active, c2, 2025-09-15, 2d
+  Despliegues(IG, JM)    :c3, after c2, 2d
+  Uso continuo app H2 :milestone, after c3, 0d
+
+  section Condicionales de carga
+  Identificacion de cargues(IG, JM) :done, d1, after a2, 3d
+  Logica de cargues correctos(IG, JM) :d2, 2025-09-17, 7d
+  OK/NO OK cargues(IG, JM) :milestone, after d2, 0d
+
+  section Bloqueo puertas
+  identificación metodo de bloqueo (JCM) :e1, after c2, 4d
+  tabla para lectura de ok/no ok (DB) :e2, after e1, 1d
+  logica escritura/lectura registro plc (JCM) :e3, after e2, 2d
+  logica bloqueo puertas plc (JCM) :e4, after e3, 2d
+  bloqueo funcional :milestone, after e4, 0d
+
+  section pruebas de funcionamiento
+  seguimiento de bloqueos H2 :f1, after e4, 5d
