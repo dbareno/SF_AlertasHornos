@@ -991,7 +991,7 @@ class HornoBatchAnalyzer:
             f"Minutos totales: {total_min:.1f}",
         ])
         # 2) Bot y normalización de adjuntos
-        bot = BotWhatsapp(grupo="Alertas Hornos")
+        bot = BotWhatsapp(grupo="Alertas Tiempos Muertos Hornos")
 
         # 3) Envío con prioridad: adjuntos locales -> URL -> solo texto
         bot.enviar_mensaje(texto=body, ruta_archivo_local=ruta_archivo)
@@ -1068,20 +1068,25 @@ class HornoBatchAnalyzer:
         print("[INFO] Ejecución TM finalizada")
 
 
-    def _plot_combos_from_df(self, df: pd.DataFrame, save_dir: str, combos: dict[str, list[str]]) -> None:
+    def _plot_combos_from_df(self, df: pd.DataFrame, save_dir: str, combos: dict[str, list[str]]) -> list[tuple[str, str]]:
         """
-        Genera figuras combinadas a partir de regex sobre 'tabla' (sin prefijo de horno) y
-        añade marcadores de tiempos muertos reutilizando la detección local.
+        Genera y guarda gráficas combinadas y retorna [(nombre_combo, ruta_png), ...].
 
-        - Filtra por sufijos como ^(?:Curvado|E1|E2)_TemperaturaControl$.
-        - Para cada 'tabla' de la combinación:
-            * Traza la curva.
-            * Ejecuta detect_inactive_points() sobre el sub-DF y dibuja scatter de TM.
+        Parámetros
+        ----------
+        df : DataFrame con ['tabla','TIEMPO','DATO'].
+        save_dir : carpeta de salida existente o a crear.
+        combos : dict. Ej: {"Curvado+E": ["Curvado","E1","E2"]}
+
+        Retorna
+        -------
+        list[tuple[str,str]]
+            Lista de (out_name, out_path) por cada imagen generada.
         """
         req = {"tabla", "TIEMPO", "DATO"}
         if df is None or df.empty or not req.issubset(df.columns):
             print("[INFO] _plot_combos_from_df: sin datos o faltan columnas")
-            return
+            return []
 
         os.makedirs(save_dir, exist_ok=True)
 
@@ -1094,9 +1099,11 @@ class HornoBatchAnalyzer:
         )
         work = work.sort_values(["tabla_norm", "TIEMPO_ORIGINAL"]).reset_index(drop=True)
 
-        # Backup de estado
+        # Backup de estado interno para no contaminar self
         _df_backup = getattr(self, "df_datos", None)
         _start_backup, _end_backup = self.start_date, self.end_date
+
+        saved: list[tuple[str, str]] = []
 
         for out_name, parts in combos.items():
             if not parts:
@@ -1119,14 +1126,12 @@ class HornoBatchAnalyzer:
                 # Línea principal
                 ax.plot(g["TIEMPO_ORIGINAL"], g["DATO"], label=tname, linewidth=1.5)
 
-                # ----------- Detección y marcadores TM por serie -----------
+                # Detección de TM por serie reutilizando la lógica local
                 df_one = g.copy()
-                # Construir columnas esperadas por detect_inactive_points()
                 df_one["TIEMPO"] = df_one["TIEMPO_ORIGINAL"]
                 df_one["TIEMPO_NUM"] = df_one["TIEMPO_ORIGINAL"].view("int64")
-                df_one["tabla"] = tname  # nombre normalizado para leyenda
+                df_one["tabla"] = tname
 
-                # Inyectar y detectar
                 self.df_datos = df_one
                 self.inactive_points = []
                 self.inactive_under_threshold = []
@@ -1156,11 +1161,13 @@ class HornoBatchAnalyzer:
             plt.savefig(out_path, bbox_inches="tight")
             print(f"[INFO] Gráfico combinado guardado: {out_path}")
 
-        # Restaurar estado
+            saved.append((out_name, out_path))
+
+        # Restaurar estado interno
         self.df_datos = _df_backup
         self.start_date, self.end_date = _start_backup, _end_backup
 
-
+        return saved
 
     def ejecutar_multi_grafica(
         self,
@@ -1175,17 +1182,8 @@ class HornoBatchAnalyzer:
         send_wha: bool = True
     ) -> None:
         """
-        Analiza todas las señales y genera:
-        - Gráficas individuales por 'tabla' (si graficar=True).
-        - Dos gráficas únicas combinadas por horno con los patrones solicitados.
-
-        Combinaciones exactas:
-        - Horno 01-HCV001:
-            * Curvado+E  → Curvado y E1..E4
-            * Curvado+PC → Curvado y PC2, PC3, PC5
-        - Horno 01-HCV002:
-            * Curvado+E  → Curvado y E1..E3
-            * Curvado+PC → Curvado y PC1, PC2, PC3
+        Analiza todas las señales, genera gráficas individuales y combinadas,
+        sube episodios a Mongo/SQL y envía WhatsApp con imagen adjunta.
         """
         # 1) Ventana temporal
         ini, fin = self.resolver_ventana_tiempo(modo=modo_tiempo, delta_minutos=delta_minutos)
@@ -1215,6 +1213,10 @@ class HornoBatchAnalyzer:
         if save_dir:
             os.makedirs(save_dir, exist_ok=True)
 
+        # Acumulador de episodios para poder armar un mensaje único por combo
+        episodios_all: list[pd.DataFrame] = []
+        last_non_empty_df_epi: Optional[pd.DataFrame] = None
+
         # 4) Análisis por tabla + opcional gráficos individuales
         for tabla, g in df.groupby("tabla", sort=False):
             self.df_datos = g.copy()
@@ -1225,39 +1227,28 @@ class HornoBatchAnalyzer:
 
             self.analyze()
 
+            img_path = None
             if graficar and save_dir:
                 img_path = self._plot_actual(titulo_extra=tabla, save_dir=save_dir)
 
             desv_like = self._tm_to_desviaciones_like()
             df_epi = self.agrupar_alertas_desviacion(desv_like, max_gap_min=max_gap_min)
-            self.episodios_whatsapp = df_epi
             if df_epi is not None and not df_epi.empty:
+                df_epi = df_epi.copy()
                 df_epi.insert(0, "tabla", tabla)
-
-            if (
-                send_wha
-                and img_path
-                and df_epi is not None
-                and not df_epi.empty
-                and datetime.today().weekday() != 6  # excluir domingo
-            ):
-                container_route = self.copy_to_container(img_path)
-                self.enviar_whatsapp(df_epi=df_epi,
-                                     horno_id=self.horno_id,
-                                     ini_str=ini,
-                                     fin_str=fin,
-                                     ruta_archivo=container_route
-                                     )
+                episodios_all.append(df_epi)
+                last_non_empty_df_epi = df_epi
 
             if save_sql:
                 print(f"[INFO] Subiendo {0 if df_epi is None else len(df_epi)} episodios TM (Mongo + SQL)...")
                 self._subir_mongo_sql(df_epi, sector=sector)
+
             print("[INFO] Ejecución TM finalizada para tabla actual")
 
         # 5) Combos exactos por horno
         if not save_dir:
             return
-        
+
         hid = str(self.horno_id).strip().upper()
         if hid.startswith("01-HCV001"):
             combos = {
@@ -1275,7 +1266,33 @@ class HornoBatchAnalyzer:
                 "Curvado+PC": ["Curvado", r"PC\d+"],
             }
 
-        self._plot_combos_from_df(df=df, save_dir=save_dir, combos=combos)
+        combo_imgs = self._plot_combos_from_df(df=df, save_dir=save_dir, combos=combos)
+
+        # DataFrame agregado para cuerpo del mensaje. Si no hay, usa el último no vacío.
+        if episodios_all:
+            df_epi_all = pd.concat(episodios_all, ignore_index=True)
+        else:
+            df_epi_all = last_non_empty_df_epi  # puede ser None
+
+        # 6) Envío de WhatsApp con las gráficas combinadas
+        if send_wha and combo_imgs and datetime.today().weekday() != 6:
+            # Si no hay episodios, no se enviará por la lógica actual de enviar_whatsapp.
+            # Mantengo el comportamiento original.
+            for out_name, img_path in combo_imgs:
+                try:
+                    container_route = self.copy_to_container(img_path)
+                    self.enviar_whatsapp(
+                        df_epi=df_epi_all,
+                        horno_id=self.horno_id,
+                        ini_str=ini,
+                        fin_str=fin,
+                        ruta_archivo=container_route
+                    )
+                    print(f"[INFO] WhatsApp enviado con gráfica combinada: {out_name}")
+                except Exception as e:
+                    print(f"[WARN] No se pudo enviar WhatsApp para {out_name}: {e}")
+
+
 
 
 
