@@ -190,7 +190,9 @@ def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
                 graficar=True,
                 save_sql=False,
                 save_dir=save_dir,
-                send_wha=True
+                send_wha=True,
+                delta_analisis_min= 60,
+                delta_plot_min= 120
             )
         
     elif opcion == "TM_test":
@@ -218,7 +220,9 @@ def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
                 graficar=True,
                 save_sql=False,
                 save_dir=save_dir,
-                send_wha=True
+                send_wha=True,
+                delta_analisis_min= 60,
+                delta_plot_min= 240
             )
 
 

@@ -1068,20 +1068,15 @@ class HornoBatchAnalyzer:
         print("[INFO] Ejecución TM finalizada")
 
 
-    def _plot_combos_from_df(self, df: pd.DataFrame, save_dir: str, combos: dict[str, list[str]]) -> list[tuple[str, str]]:
+    def _plot_combos_from_df(self,
+                            df: pd.DataFrame,
+                            save_dir: str,
+                            combos: dict[str, list[str]],
+                            ini_ana: str | None = None,
+                            fin_ana: str | None = None) -> list[tuple[str, str]]:
         """
-        Genera y guarda gráficas combinadas y retorna [(nombre_combo, ruta_png), ...].
-
-        Parámetros
-        ----------
-        df : DataFrame con ['tabla','TIEMPO','DATO'].
-        save_dir : carpeta de salida existente o a crear.
-        combos : dict. Ej: {"Curvado+E": ["Curvado","E1","E2"]}
-
-        Retorna
-        -------
-        list[tuple[str,str]]
-            Lista de (out_name, out_path) por cada imagen generada.
+        Genera gráficas combinadas y marca TM solo dentro de [ini_ana, fin_ana] si se provee.
+        Si ini_ana/fin_ana son None, comportamiento antiguo.
         """
         req = {"tabla", "TIEMPO", "DATO"}
         if df is None or df.empty or not req.issubset(df.columns):
@@ -1099,7 +1094,6 @@ class HornoBatchAnalyzer:
         )
         work = work.sort_values(["tabla_norm", "TIEMPO_ORIGINAL"]).reset_index(drop=True)
 
-        # Backup de estado interno para no contaminar self
         _df_backup = getattr(self, "df_datos", None)
         _start_backup, _end_backup = self.start_date, self.end_date
 
@@ -1113,8 +1107,6 @@ class HornoBatchAnalyzer:
             sub_idx = work["tabla_norm"].str.contains(pattern, regex=True, case=False, na=False)
             if not sub_idx.any():
                 print(f"[INFO] Sin coincidencias para '{out_name}' con patrón {pattern}")
-                muestras = work["tabla_norm"].drop_duplicates().head(10).tolist()
-                print(f"[DEBUG] Ejemplos de 'tabla_norm' disponibles: {muestras}")
                 continue
 
             sub = work.loc[sub_idx].copy()
@@ -1123,31 +1115,40 @@ class HornoBatchAnalyzer:
             ax = plt.gca()
 
             for tname, g in sub.groupby("tabla_norm", sort=False):
-                # Línea principal
+                # Línea base: todo el rango disponible de PLOT
                 ax.plot(g["TIEMPO_ORIGINAL"], g["DATO"], label=tname, linewidth=1.5)
 
-                # Detección de TM por serie reutilizando la lógica local
-                df_one = g.copy()
-                df_one["TIEMPO"] = df_one["TIEMPO_ORIGINAL"]
-                df_one["TIEMPO_NUM"] = df_one["TIEMPO_ORIGINAL"].view("int64")
-                df_one["tabla"] = tname
+                # Ventana de análisis desacoplada sin crear columnas duplicadas
+                if ini_ana and fin_ana:
+                    # Construir un df mínimo con una única columna TIEMPO
+                    df_one_ana = g.loc[:, ["TIEMPO_ORIGINAL", "DATO"]].copy()
+                    df_one_ana = df_one_ana.rename(columns={"TIEMPO_ORIGINAL": "TIEMPO"})
+                    df_one_ana = self._prep_df_window(df_one_ana, ini_ana, fin_ana)
+                else:
+                    # Comportamiento antiguo
+                    df_one_ana = g.copy()
+                    df_one_ana["TIEMPO"] = df_one_ana["TIEMPO_ORIGINAL"]
+                    df_one_ana["TIEMPO_NUM"] = df_one_ana["TIEMPO_ORIGINAL"].view("int64")
 
-                self.df_datos = df_one
-                self.inactive_points = []
-                self.inactive_under_threshold = []
-                self.detect_inactive_points()
+                if not df_one_ana.empty:
+                    # Detección TM sobre df_one_ana
+                    self.df_datos = df_one_ana.copy()
+                    self.inactive_points = []
+                    self.inactive_under_threshold = []
+                    self.detect_inactive_points()
 
-                if self.inactive_under_threshold:
-                    idx = np.array(self.inactive_under_threshold, dtype=int)
-                    ax.scatter(
-                        df_one["TIEMPO_ORIGINAL"].iloc[idx],
-                        df_one["DATO"].iloc[idx],
-                        s=25,
-                        marker="x",
-                        c="black",
-                        label=f"{tname}",
-                        zorder=5,
-                    )
+                    # Scatter solo para puntos en ventana de análisis
+                    if self.inactive_under_threshold:
+                        idx = np.array(self.inactive_under_threshold, dtype=int)
+                        ax.scatter(
+                            df_one_ana["TIEMPO_ORIGINAL"].iloc[idx],
+                            df_one_ana["DATO"].iloc[idx],
+                            s=25,
+                            marker="x",
+                            c= 'black',
+                            label=f"{tname} (TM ventana análisis)",
+                            zorder=5,
+                        )
 
             plt.title(f"{self.horno_id} - {out_name}")
             plt.xlabel("Tiempo")
@@ -1169,28 +1170,43 @@ class HornoBatchAnalyzer:
 
         return saved
 
-    def ejecutar_multi_grafica(
-        self,
-        sector: str,
-        modo_tiempo: str = "turno",
-        delta_minutos: int = 480,
-        max_gap_min: int = 5,
-        solo_control: bool = True,
-        graficar: bool = False,
-        save_sql: bool = True,
-        save_dir: Optional[str] = None,
-        send_wha: bool = True
-    ) -> None:
-        """
-        Analiza todas las señales, genera gráficas individuales y combinadas,
-        sube episodios a Mongo/SQL y envía WhatsApp con imagen adjunta.
-        """
-        # 1) Ventana temporal
-        ini, fin = self.resolver_ventana_tiempo(modo=modo_tiempo, delta_minutos=delta_minutos)
-        print(f"[INFO] Ventana TM → {modo_tiempo.upper()}: {ini} → {fin}")
 
-        # 2) Datos
-        df = self.obtener_datos_sensores(ini, fin, self.horno_id)
+    def ejecutar_multi_grafica(self,
+                            sector: str,
+                            modo_tiempo: str = "turno",
+                            delta_minutos: int = 480,
+                            max_gap_min: int = 5,
+                            solo_control: bool = True,
+                            graficar: bool = False,
+                            save_sql: bool = True,
+                            save_dir: Optional[str] = None,
+                            send_wha: bool = True,
+                            # nuevos opcionales
+                            delta_plot_min: int | None = None,
+                            delta_analisis_min: int | None = None) -> None:
+        """
+        Si delta_plot_min y delta_analisis_min son None → comportamiento original.
+        Si se definen → el plot usa delta_plot_min y la detección TM usa delta_analisis_min.
+        """
+        fmt = "%Y-%m-%d %H:%M:%S"
+
+        # 1) Ventanas de tiempo
+        if delta_plot_min is None or delta_analisis_min is None:
+            ini, fin = self.resolver_ventana_tiempo(modo=modo_tiempo, delta_minutos=delta_minutos)
+            ini_plot, fin_plot = ini, fin
+            ini_ana,  fin_ana  = ini, fin
+            print(f"[INFO] Ventana TM/Plot → {modo_tiempo.upper()}: {ini} → {fin}")
+        else:
+            ahora = datetime.now()
+            ini_plot = (ahora - timedelta(minutes=int(delta_plot_min))).strftime(fmt)
+            fin_plot = ahora.strftime(fmt)
+            ini_ana  = (ahora - timedelta(minutes=int(delta_analisis_min))).strftime(fmt)
+            fin_ana  = fin_plot
+            print(f"[INFO] Ventana PLOT: {ini_plot} → {fin_plot}")
+            print(f"[INFO] Ventana ANÁLISIS: {ini_ana} → {fin_ana}")
+
+        # 2) Datos sobre ventana de PLOT
+        df = self.obtener_datos_sensores(ini_plot, fin_plot, self.horno_id)
         df = self._apply_excludes(df)
         if df is None or df.empty:
             print("[INFO] Sin datos")
@@ -1213,24 +1229,43 @@ class HornoBatchAnalyzer:
         if save_dir:
             os.makedirs(save_dir, exist_ok=True)
 
-        # Acumulador de episodios para poder armar un mensaje único por combo
         episodios_all: list[pd.DataFrame] = []
         last_non_empty_df_epi: Optional[pd.DataFrame] = None
 
-        # 4) Análisis por tabla + opcional gráficos individuales
+        # 4) Análisis por tabla
         for tabla, g in df.groupby("tabla", sort=False):
-            self.df_datos = g.copy()
-            self.df_datos["TIEMPO_ORIGINAL"] = pd.to_datetime(self.df_datos["TIEMPO"])
-            self.df_datos["TIEMPO"] = pd.to_datetime(self.df_datos["TIEMPO"])
-            self.df_datos["TIEMPO_NUM"] = self.df_datos["TIEMPO"].view("int64")
-            self.start_date, self.end_date = ini, fin
+            # g contiene PLOT window para esta tabla
+            g_plot = g.copy()
+            g_plot["TIEMPO_ORIGINAL"] = pd.to_datetime(g_plot["TIEMPO"])
+            g_plot["TIEMPO"] = pd.to_datetime(g_plot["TIEMPO"])
+            g_plot["TIEMPO_NUM"] = g_plot["TIEMPO"].view("int64")
 
+            # Subconjunto de ANÁLISIS
+            g_ana = self._prep_df_window(g_plot.copy(), ini_ana, fin_ana)
+
+            # Detectar TM solo en g_ana
+            self.df_datos = g_ana
+            self.start_date, self.end_date = ini_ana, fin_ana
             self.analyze()
 
+            # Gráfica individual opcional: línea=plot, TM=análisis
             img_path = None
             if graficar and save_dir:
-                img_path = self._plot_actual(titulo_extra=tabla, save_dir=save_dir)
+                plt.figure(figsize=(14, 7))
+                plt.plot(g_plot["TIEMPO_ORIGINAL"], g_plot["DATO"], label=tabla, linewidth=1.5)
+                if self.inactive_under_threshold:
+                    idx = np.array(self.inactive_under_threshold, dtype=int)
+                    pts = g_ana.iloc[idx]
+                    plt.scatter(pts["TIEMPO_ORIGINAL"], pts["DATO"],
+                                label=f"Inactivos ventana análisis", marker="x")
+                plt.title(f"{self.horno_id} - {tabla}")
+                plt.xlabel("Tiempo"); plt.ylabel("Temperatura (°C)")
+                plt.legend(); plt.grid(True); plt.xticks(rotation=45)
+                base_name = re.sub(r"[^\w\-\+\.]", "_", f"{self.horno_id}_{tabla}")
+                img_path = os.path.join(save_dir, f"{base_name}.png")
+                plt.savefig(img_path, bbox_inches="tight")
 
+            # Episodios y persistencia
             desv_like = self._tm_to_desviaciones_like()
             df_epi = self.agrupar_alertas_desviacion(desv_like, max_gap_min=max_gap_min)
             if df_epi is not None and not df_epi.empty:
@@ -1245,53 +1280,86 @@ class HornoBatchAnalyzer:
 
             print("[INFO] Ejecución TM finalizada para tabla actual")
 
-        # 5) Combos exactos por horno
+        # 5) Combos por horno, usando PLOT amplio y ANÁLISIS acotado
         if not save_dir:
             return
 
         hid = str(self.horno_id).strip().upper()
         if hid.startswith("01-HCV001"):
-            combos = {
-                "Curvado+E":  ["Curvado", "E1", "E2", "E3", "E4"],
-                "Curvado+PC": ["Curvado", "PC2", "PC3", "PC4", "PC5"],
-            }
+            combos = {"Curvado+E": ["Curvado","E1","E2","E3","E4"],
+                    "Curvado+PC": ["Curvado","PC2","PC3","PC4","PC5"]}
         elif hid.startswith("01-HCV002"):
-            combos = {
-                "Curvado+E":  ["Curvado", "E1", "E2", "E3"],
-                "Curvado+PC": ["Curvado", "PC1", "PC2", "PC3"],
-            }
+            combos = {"Curvado+E": ["Curvado","E1","E2","E3"],
+                    "Curvado+PC": ["Curvado","PC1","PC2","PC3"]}
         else:
-            combos = {
-                "Curvado+E":  ["Curvado", r"E\d+"],
-                "Curvado+PC": ["Curvado", r"PC\d+"],
-            }
+            combos = {"Curvado+E": ["Curvado", r"E\d+"],
+                    "Curvado+PC": ["Curvado", r"PC\d+"]}
 
-        combo_imgs = self._plot_combos_from_df(df=df, save_dir=save_dir, combos=combos)
+        combo_imgs = self._plot_combos_from_df(df=df,                     # ventana PLOT
+                                            save_dir=save_dir,
+                                            combos=combos,
+                                            ini_ana=ini_ana,           # ventana ANÁLISIS
+                                            fin_ana=fin_ana)
 
-        # DataFrame agregado para cuerpo del mensaje. Si no hay, usa el último no vacío.
+        # 6) Mensaje WhatsApp igual que antes
         if episodios_all:
             df_epi_all = pd.concat(episodios_all, ignore_index=True)
         else:
-            df_epi_all = last_non_empty_df_epi  # puede ser None
+            df_epi_all = last_non_empty_df_epi
 
-        # 6) Envío de WhatsApp con las gráficas combinadas
         if send_wha and combo_imgs and datetime.today().weekday() != 6:
-            # Si no hay episodios, no se enviará por la lógica actual de enviar_whatsapp.
-            # Mantengo el comportamiento original.
             for out_name, img_path in combo_imgs:
                 try:
                     container_route = self.copy_to_container(img_path)
                     self.enviar_whatsapp(
                         df_epi=df_epi_all,
                         horno_id=self.horno_id,
-                        ini_str=ini,
-                        fin_str=fin,
+                        ini_str=ini_ana,
+                        fin_str=fin_ana,
                         ruta_archivo=container_route
                     )
                     print(f"[INFO] WhatsApp enviado con gráfica combinada: {out_name}")
                 except Exception as e:
                     print(f"[WARN] No se pudo enviar WhatsApp para {out_name}: {e}")
 
+
+    def _prep_df_window(self, df: pd.DataFrame, ini_str: str, fin_str: str) -> pd.DataFrame:
+        """
+        Filtra df al rango [ini_str, fin_str] y crea columnas:
+        - TIEMPO_ORIGINAL (datetime)
+        - TIEMPO (datetime)
+        - TIEMPO_NUM (int64, ns desde epoch)
+        Retorna ordenado por tiempo. Tolera columnas duplicadas y la ausencia de TIEMPO.
+        """
+        if df is None or df.empty:
+            return pd.DataFrame()
+
+        out = df.copy()
+
+        # Resolver columna de tiempo única
+        if "TIEMPO" not in out.columns and "TIEMPO_ORIGINAL" in out.columns:
+            out = out.rename(columns={"TIEMPO_ORIGINAL": "TIEMPO"})
+        elif "TIEMPO" in out.columns and "TIEMPO_ORIGINAL" in out.columns:
+            # Si existen ambas, prioriza TIEMPO y elimina duplicado TIEMPO_ORIGINAL aquí
+            out = out.drop(columns=["TIEMPO_ORIGINAL"])
+
+        # Eliminar duplicados de nombre de columna si los hubiera
+        if hasattr(out.columns, "duplicated") and out.columns.duplicated().any():
+            out = out.loc[:, ~out.columns.duplicated()]
+
+        # Conversión y recorte
+        out["TIEMPO"] = pd.to_datetime(out["TIEMPO"])
+        t0 = pd.to_datetime(ini_str)
+        t1 = pd.to_datetime(fin_str)
+        out = out[(out["TIEMPO"] >= t0) & (out["TIEMPO"] <= t1)].copy()
+        if out.empty:
+            return out
+
+        # Auxiliares
+        out = out.sort_values("TIEMPO").reset_index(drop=True)
+        out["TIEMPO_ORIGINAL"] = out["TIEMPO"]
+        out["TIEMPO_NUM"] = out["TIEMPO"].view("int64")
+        return out
 
 
 
