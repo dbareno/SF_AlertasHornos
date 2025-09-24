@@ -126,7 +126,7 @@ def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
                 sector=sector_map.get(horno, horno),
                 solo_control=True,
                 graficar=True,
-                save_sql= True,
+                save_sql= False,
                 save_dir=save_dir,
                 send_wha=False
             )
@@ -146,11 +146,11 @@ def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
             print(f"[INFO] Analizando tiempos muertos para {sector_map.get(horno, horno)}")
             analyzer = HornoContinuoAnalyzer(
                 horno_id=horno,
-                temp_threshold=4,
-                time_threshold_min=200,
+                temp_threshold=5,
+                time_threshold_min=100,
                 inactive_temp_threshold=590,
                 inactive_temp_min_threshold=200,
-                neighbors=4
+                neighbors=3.5
             )
             save_dir = r"C:\Users\dibareno\AGP GROUP\GRP - SGlass Smart Factory - COLOMBIA - Documentos\General\Reporte actividades\HORNOS\24h"
             analyzer.ejecutar_multi_grafica(
@@ -178,36 +178,6 @@ def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
                 time_threshold_min=100,
                 inactive_temp_threshold=590,
                 inactive_temp_min_threshold=200,
-                neighbors=4
-            )
-            save_dir = r"C:\Users\dibareno\AGP GROUP\GRP - SGlass Smart Factory - COLOMBIA - Documentos\General\Reporte actividades\HORNOS\1H"
-            analyzer.ejecutar_multi_grafica(
-                modo_tiempo="delta",
-                delta_minutos=60,
-                max_gap_min=5,
-                sector=sector_map.get(horno, horno),
-                solo_control=True,
-                graficar=True,
-                save_sql=False,
-                save_dir=save_dir,
-                send_wha=True,
-                delta_analisis_min= 60,
-                delta_plot_min= 120
-            )
-        
-    elif opcion == "TM_test":
-        sector_map = {
-            "01-HCV001": "H1",
-            "01-HCV002": "H2",
-        }
-        for horno in ["01-HCV001", "01-HCV002"]:
-            print(f"[INFO] Analizando tiempos muertos para {sector_map.get(horno, horno)}")
-            analyzer = HornoContinuoAnalyzer(
-                horno_id=horno,
-                temp_threshold=5,
-                time_threshold_min=100,
-                inactive_temp_threshold=590,
-                inactive_temp_min_threshold=200,
                 neighbors=3.5
             )
             save_dir = r"C:\Users\dibareno\AGP GROUP\GRP - SGlass Smart Factory - COLOMBIA - Documentos\General\Reporte actividades\HORNOS\1H"
@@ -223,6 +193,37 @@ def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
                 send_wha=True,
                 delta_analisis_min= 60,
                 delta_plot_min= 240
+            )
+        
+    elif opcion == "TM_test":
+        sector_map = {
+            "01-HCV001": "H1",
+            "01-HCV002": "H2",
+        }
+        for horno in ["01-HCV002"]:
+            print(f"[INFO] Analizando tiempos muertos para {sector_map.get(horno, horno)}")
+            analyzer = HornoContinuoAnalyzer(
+                horno_id=horno,
+                temp_threshold=5,
+                time_threshold_min=100,
+                inactive_temp_threshold=590,
+                inactive_temp_min_threshold=200,
+                neighbors=3.5
+            )
+            save_dir = r"C:\Users\dibareno\AGP GROUP\GRP - SGlass Smart Factory - COLOMBIA - Documentos\General\Reporte actividades\HORNOS\1H"
+            analyzer.ejecutar_multi_grafica(
+                modo_tiempo="delta",
+                delta_minutos=60,
+                max_gap_min=10,
+                sector=sector_map.get(horno, horno),
+                solo_control=True,
+                graficar=True,
+                save_sql=True,
+                save_dir=save_dir,
+                send_wha=False,
+                delta_analisis_min= 20,
+                delta_plot_min= 500,
+                min_duracion_min=10,
             )
 
 
