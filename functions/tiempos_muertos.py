@@ -141,6 +141,8 @@ class HornoBatchAnalyzer:
         self.daily_inactive_df: Optional[pd.DataFrame] = None
         self.start_date: Optional[str] = None
         self.end_date: Optional[str] = None
+        self.tiempo_total_perdido_minutos: float = 0.0
+        self.tiempo_total_perdido: timedelta = timedelta(0)
 
         # Flujo de trabajo
         self.load_data()
@@ -516,6 +518,9 @@ class HornoBatchAnalyzer:
                 daily_times.append((date, duration_min))
 
         self.total_inactive_time_minutes = float(total_time)
+        self.tiempo_total_perdido_minutos = float(total_time)
+        self.tiempo_total_perdido = timedelta(minutes=float(total_time))
+
         self.daily_inactive_df = pd.DataFrame(
             daily_times, columns=["Date", "Inactive_Duration_Minutes"]
         )
@@ -526,6 +531,7 @@ class HornoBatchAnalyzer:
             self.daily_inactive_df["Inactive_Duration_Minutes"] = (
                 self.daily_inactive_df["Inactive_Duration_Minutes"].round(2)
             )
+
 
     def count_cycles(self) -> None:
         """
@@ -602,6 +608,7 @@ class HornoBatchAnalyzer:
         desviaciones_df: pd.DataFrame,
         max_gap_min: int = 5,
         zona_regex: str = r"(Zona\d+|Techo)",
+        min_duracion_min: float = 0.0,
     ) -> pd.DataFrame:
         """
         Agrupa puntos de alerta consecutivos en episodios por señal y tipo.
@@ -717,9 +724,11 @@ class HornoBatchAnalyzer:
         if res.empty:
             return res
 
-        print(
-            f"\nAgrupación de alertas en {len(res)} episodios (gap máximo {max_gap_min} min)"
-        )
+        # Filtro por duración mínima
+        if min_duracion_min and min_duracion_min > 0:
+            res = res[res["duracion_min"] >= float(min_duracion_min)]
+
+        print(f"\nAgrupación de alertas en {len(res)} episodios (gap máximo {max_gap_min} min, filtro >= {min_duracion_min} min)")
         return res.sort_values(["señal_control", "t_inicio"]).reset_index(drop=True)
 
     def plot_results(self, save_path: Optional[str] = None) -> None:
@@ -880,7 +889,7 @@ class HornoBatchAnalyzer:
     @staticmethod
     def _subir_mongo_sql(df_agrupada: pd.DataFrame, sector: str):
         """
-        Inserta episodios TM en MongoDB y registra en SQL su estado “Activo”.
+        Inserta episodios TM en MongoDB y registra en SQL (SF_TiempoMuerto_Hornos).
 
         Parámetros
         ----------
@@ -888,12 +897,6 @@ class HornoBatchAnalyzer:
             Episodios TM formateados por `agrupar_alertas_desviacion`.
         sector : str
             Sector o etiqueta del horno para almacenar en Mongo y SQL.
-
-        Notas
-        -----
-        - Realiza una inserción en Mongo por episodio.
-        - Luego inserta una fila en `SF_AlertasProceso_Activas` con `MongoID`.
-        - Si `df_agrupada` está vacío, no hace nada.
         """
         if df_agrupada is None or df_agrupada.empty:
             print("[INFO] No hay episodios de TM para reportar")
@@ -903,13 +906,13 @@ class HornoBatchAnalyzer:
         col = mongo.db["AlertasSalidaHornos"]
 
         for _, r in df_agrupada.iterrows():
-            t0, t1 = r["t_inicio"], r["t_fin"]
+            t0, t1 = pd.to_datetime(r["t_inicio"]), pd.to_datetime(r["t_fin"])
             desc = (
                 f"Tiempo muerto desde {t0:%Y-%m-%d %H:%M:%S} hasta {t1:%Y-%m-%d %H:%M:%S} "
                 f"- {r['duracion_min']:.1f} min"
             )
 
-            # Mongo
+            # --- Mongo ---
             mongo.insert_single_document(
                 {
                     "Sector": sector,
@@ -923,24 +926,41 @@ class HornoBatchAnalyzer:
                 },
                 col,
             )
-            # SQL
-            last_id = HornoBatchAnalyzer._obtener_id_mongo_alerta(sector)
-            fecha_str = t1.strftime("%Y-%m-%d %H:%M:%S")
+
+            # --- SQL: insertar en SF_TiempoMuerto_Hornos ---
+            fecha_ini = t0.strftime("%Y-%m-%d %H:%M:%S")
+            fecha_fin = t1.strftime("%Y-%m-%d %H:%M:%S")
+            minutos = int(round(float(r["duracion_min"])))
+
+            # Determinar cabina
+            if "tabla" in r:
+                cabinas = str(r["tabla"])
+            elif "señal_control" in r:
+                cabinas = str(r["señal_control"])
+            elif "ZONA" in r:
+                cabinas = str(r["ZONA"])
+            else:
+                cabinas = "N/D"
+
             q = f"""
-                INSERT INTO SF_AlertasProceso_Activas
-                    (Sector, Variable, Anomalia, Descripcion, Estado, Atendida, FechaCreacion, FechaCierre, MongoID)
+                INSERT INTO dbo.SF_TiempoMuerto_Hornos
+                    (Estado, Horno, Cabinas, MinutosInactivo,
+                    FechaInicio, FechaFin, OperarioCierre, Razon, FechaCierre)
                 VALUES
-                    ('{sector}',
-                        'Temperatura',
-                        'Tiempo muerto',
-                        '{desc}',
-                        'Activa',
-                        0,
-                        '{fecha_str}',
-                        NULL,
-                        '{last_id}')
+                    ('Activa',
+                    '{sector}',
+                    '{cabinas}',
+                    {minutos},
+                    '{fecha_ini}',
+                    '{fecha_fin}',
+                    NULL,
+                    NULL,
+                    NULL);
             """
             SqlUtilities.insert_database_sf(q)
+
+        print(f"[INFO] Subidos {len(df_agrupada)} episodios TM (Mongo + SQL)")
+
 
 
 
@@ -1054,7 +1074,9 @@ class HornoBatchAnalyzer:
 
         # Convertir a “desviaciones” y agrupar episodios
         desv_like = self._tm_to_desviaciones_like()
-        df_epi = self.agrupar_alertas_desviacion(desv_like, max_gap_min=max_gap_min)
+        df_epi = self.agrupar_alertas_desviacion(desv_like,
+                                                 max_gap_min=max_gap_min,
+                                                 min_duracion_min=10)
 
         if df_epi is None or df_epi.empty:
             print("[INFO] No hay episodios TM para reportar")
@@ -1181,7 +1203,7 @@ class HornoBatchAnalyzer:
                             save_sql: bool = True,
                             save_dir: Optional[str] = None,
                             send_wha: bool = True,
-                            # nuevos opcionales
+                            min_duracion_min: float = 10.0,
                             delta_plot_min: int | None = None,
                             delta_analisis_min: int | None = None) -> None:
         """
@@ -1267,7 +1289,9 @@ class HornoBatchAnalyzer:
 
             # Episodios y persistencia
             desv_like = self._tm_to_desviaciones_like()
-            df_epi = self.agrupar_alertas_desviacion(desv_like, max_gap_min=max_gap_min)
+            df_epi = self.agrupar_alertas_desviacion(desv_like, 
+                                                     max_gap_min=max_gap_min, 
+                                                     min_duracion_min=10)
             if df_epi is not None and not df_epi.empty:
                 df_epi = df_epi.copy()
                 df_epi.insert(0, "tabla", tabla)
