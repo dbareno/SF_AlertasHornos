@@ -35,7 +35,7 @@ Uso simple:
 
 class AuditorPerdidaDatos:
 
-    def __init__(self, horno):
+    def __init__(self, horno, columnas_valor=None, umbral_gap_min=5, umbral_bloque_valor_min=10):
 
         """
         Inicializa el auditor para un horno específico.
@@ -48,6 +48,12 @@ class AuditorPerdidaDatos:
         - Define un query que une todas las tablas de temperatura relevantes para el horno.
         - Prepara un contenedor para almacenar los resultados de auditoría.
         """
+        # Configuración base
+        self.horno = horno
+        self.columnas_valor = columnas_valor
+        self.umbral_gap = pd.Timedelta(minutes=int(umbral_gap_min))
+        self.umbral_bloque_valor = pd.Timedelta(minutes=int(umbral_bloque_valor_min))
+
         # calcula el tiempo de inicio como la hora cerrada anterior
         now = datetime.now().replace(minute=0, second=0, microsecond=0)
         self.start_time = now - timedelta(hours=1)
@@ -279,83 +285,113 @@ class AuditorPerdidaDatos:
         
 
     def alerta_individual(self):
-
         """
-        Ejecuta el análisis de continuidad horaria para cada tabla de temperatura del horno.
-
+        Evalúa continuidad horaria y calidad de valores.
+        
         Casos detectados:
         - Inicio incompleto: si no hay datos al comienzo del intervalo.
         - Final incompleto: si no hay datos cerca del fin del intervalo.
-        - Saltos intermedios: si hay huecos entre registros mayores a 5 minutos.
-
-        Resultado:
-        - Se almacena un DataFrame `self.df_resultados` con las pérdidas detectadas.
+        - Saltos intermedios: si hay huecos > umbral_gap.
+        - Bloques de ceros o nulos en columnas de valor con duración > umbral_bloque_valor.
         """
 
-        # consultar los datos desde la base de datos usando el query definido
         df_tiempos = SqlUtilities.get_database_mtto(self.query)
 
-        # verificar si no se obtuvieron datos en todas las tablas para el intérvalo definido
         if df_tiempos.empty:
-            self.resultados.append(
-                {
-                    "tabla": "TODAS",
-                    "inicio_falta_datos": self.start_time,
-                    "fin_falta_datos": self.end_time,
-                    "duracion": self.end_time - self.start_time,
-                    "tipo": f"Sin datos Horno {self.horno}",
-                }
-            )
+            self.resultados.append({
+                "tabla": "TODAS",
+                "inicio_falta_datos": self.start_time,
+                "fin_falta_datos": self.end_time,
+                "duracion": self.end_time - self.start_time,
+                "tipo": f"Sin datos Horno {self.horno}",
+            })
+            self.df_resultados = pd.DataFrame(self.resultados)
+            return
 
-        # agrupar los registros por tabla
         for tabla, grupo in df_tiempos.groupby("tabla"):
-            grupo_ordenado = grupo.sort_values(
-                "TIEMPO"
-            )  # ordenar los registros por la columna de tiempo
-            grupo_ordenado["diff"] = grupo_ordenado[
-                "TIEMPO"
-            ].diff()  # calcular la diferencia de tiempo entre registros consecutivos
+            grupo_ordenado = grupo.sort_values("TIEMPO")
+            grupo_ordenado["diff"] = grupo_ordenado["TIEMPO"].diff()
 
-            # Caso 1: Pérdidas al inicio del intérvalo
+            # Caso 1: Pérdidas al inicio
             primer_timestamp = grupo_ordenado["TIEMPO"].iloc[0]
-            if primer_timestamp > self.start_time + pd.Timedelta(minutes=5):
-                self.resultados.append(
-                    {
-                        "tabla": tabla,
-                        "inicio_falta_datos": self.start_time,
-                        "fin_falta_datos": primer_timestamp,
-                        "duracion": primer_timestamp - self.start_time,
-                        "tipo": "Caída de datos al inicio de la hora",
-                    }
-                )
+            if primer_timestamp > self.start_time + self.umbral_gap:
+                self.resultados.append({
+                    "tabla": tabla,
+                    "inicio_falta_datos": self.start_time,
+                    "fin_falta_datos": primer_timestamp,
+                    "duracion": primer_timestamp - self.start_time,
+                    "tipo": "Caída de datos al inicio de la hora",
+                })
 
-            # Caso 2: Pérdidas al final del intérvalo
+            # Caso 2: Pérdidas al final
             ultimo_timestamp = grupo_ordenado["TIEMPO"].iloc[-1]
-            if ultimo_timestamp < self.end_time - pd.Timedelta(minutes=5):
-                self.resultados.append(
-                    {
-                        "tabla": tabla,
-                        "inicio_falta_datos": ultimo_timestamp,
-                        "fin_falta_datos": self.end_time,
-                        "duracion": self.end_time - ultimo_timestamp,
-                        "tipo": "Caída de datos al final de la hora",
-                    }
-                )
+            if ultimo_timestamp < self.end_time - self.umbral_gap:
+                self.resultados.append({
+                    "tabla": tabla,
+                    "inicio_falta_datos": ultimo_timestamp,
+                    "fin_falta_datos": self.end_time,
+                    "duracion": self.end_time - ultimo_timestamp,
+                    "tipo": "Caída de datos al final de la hora",
+                })
 
-            # Caso 3: Saltos entre registros (mayores a 5 minutos)
-            perdidas = grupo_ordenado[grupo_ordenado["diff"] > pd.Timedelta(minutes=5)]
+            # Caso 3: Saltos intermedios
+            perdidas = grupo_ordenado[grupo_ordenado["diff"] > self.umbral_gap]
             for i, row in perdidas.iterrows():
-                self.resultados.append(
-                    {
-                        "tabla": tabla,
-                        "inicio_falta_datos": grupo_ordenado.loc[i - 1, "TIEMPO"],
-                        "fin_falta_datos": row["TIEMPO"],
-                        "duracion": row["diff"],
-                        "tipo": "intermedio",
-                    }
-                )
+                self.resultados.append({
+                    "tabla": tabla,
+                    "inicio_falta_datos": grupo_ordenado.loc[i - 1, "TIEMPO"],
+                    "fin_falta_datos": row["TIEMPO"],
+                    "duracion": row["diff"],
+                    "tipo": "Intermedio (gap)",
+                })
+
+            # Caso 4: Bloques de ceros/nulos en columnas de valor
+            if self.columnas_valor is None:
+                cols_valor = [c for c in grupo_ordenado.columns if c not in ["TIEMPO", "tabla"]]
+            else:
+                cols_valor = self.columnas_valor
+
+            for col in cols_valor:
+                if col not in grupo_ordenado:
+                    continue
+
+                # detectar bloques de ceros
+                grupo_ordenado["flag_cero"] = grupo_ordenado[col] == 0
+                grupo_ordenado["flag_nulo"] = grupo_ordenado[col].isna()
+
+                for flag, tipo in [("flag_cero", "Bloque de ceros"), ("flag_nulo", "Bloque de nulos")]:
+                    if not grupo_ordenado[flag].any():
+                        continue
+
+                    bloque = None
+                    for idx, row in grupo_ordenado.iterrows():
+                        if row[flag]:
+                            if bloque is None:
+                                bloque = row["TIEMPO"]
+                            fin = row["TIEMPO"]
+                        else:
+                            if bloque is not None:
+                                if fin - bloque >= self.umbral_bloque_valor:
+                                    self.resultados.append({
+                                        "tabla": tabla,
+                                        "inicio_falta_datos": bloque,
+                                        "fin_falta_datos": fin,
+                                        "duracion": fin - bloque,
+                                        "tipo": f"{tipo}",
+                                    })
+                                bloque = None
+                    # cierre si el bloque llegó hasta el final
+                    if bloque is not None and fin - bloque >= self.umbral_bloque_valor:
+                        self.resultados.append({
+                            "tabla": tabla,
+                            "inicio_falta_datos": bloque,
+                            "fin_falta_datos": fin,
+                            "duracion": fin - bloque,
+                            "tipo": f"{tipo} en {col}",
+                        })
 
         self.df_resultados = pd.DataFrame(self.resultados)
+
 
     def generar_alerta_agrupada_mongo(self):
         """
