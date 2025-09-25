@@ -886,53 +886,42 @@ class HornoBatchAnalyzer:
         doc = mc.get_last_document({"Sector": filtro_sector}, col)
         return doc["_id"] if doc else ""
 
-    @staticmethod
-    def _subir_mongo_sql(df_agrupada: pd.DataFrame, sector: str):
+    def _upsert_tm_mongo_sql(self,
+                            df_agrupada: pd.DataFrame,
+                            sector: str,
+                            merge_gap_min: int = 10) -> None:
         """
-        Inserta episodios TM en MongoDB y registra en SQL (SF_TiempoMuerto_Hornos).
+        UPSERT de episodios TM en SQL (tabla dbo.SF_TiempoMuerto_Hornos) y Mongo (col 'AlertasSalidaHornos').
 
-        Parámetros
-        ----------
-        df_agrupada : pandas.DataFrame
-            Episodios TM formateados por `agrupar_alertas_desviacion`.
-        sector : str
-            Sector o etiqueta del horno para almacenar en Mongo y SQL.
+        Regla de fusión (por Cabinas y Horno):
+        - Si existe una alerta ACTIVA cuya FechaFin está a <= merge_gap_min minutos del t_inicio del nuevo episodio
+        (o lo solapa), se ACTUALIZA esa alerta:
+            FechaFin := max(FechaFin, t_fin_nuevo)
+            MinutosInactivo := DATEDIFF(minute, FechaInicio, FechaFin)
+        Se mantiene Estado='Activa' y FechaCierre=NULL.
+        - En caso contrario se inserta una nueva alerta 'Activa'.
+
+        Notas:
+        - 'Cabinas' se obtiene desde r['tabla'] si existe, si no desde 'señal_control' o 'ZONA'.
+        - En Mongo se localiza por (Sector, Anomalia='Tiempo muerto', Cabinas, Estado='Activa').
         """
         if df_agrupada is None or df_agrupada.empty:
-            print("[INFO] No hay episodios de TM para reportar")
+            print("[INFO] No hay episodios de TM para upsert")
             return
 
+        # --- Preparación de conectores
         mongo = MongoConnector()
         col = mongo.db["AlertasSalidaHornos"]
 
         for _, r in df_agrupada.iterrows():
-            t0, t1 = pd.to_datetime(r["t_inicio"]), pd.to_datetime(r["t_fin"])
-            desc = (
-                f"Tiempo muerto desde {t0:%Y-%m-%d %H:%M:%S} hasta {t1:%Y-%m-%d %H:%M:%S} "
-                f"- {r['duracion_min']:.1f} min"
-            )
-
-            # --- Mongo ---
-            mongo.insert_single_document(
-                {
-                    "Sector": sector,
-                    "Variable": "Temperatura",
-                    "Anomalia": "Tiempo muerto",
-                    "Descripcion": desc,
-                    "Estado": "Activa",
-                    "Atendida": False,
-                    "FechaCreacion": datetime.now(),
-                    "FechaCierre": None,
-                },
-                col,
-            )
-
-            # --- SQL: insertar en SF_TiempoMuerto_Hornos ---
+            # 1) Normalización de datos base
+            t0 = pd.to_datetime(r["t_inicio"])
+            t1 = pd.to_datetime(r["t_fin"])
             fecha_ini = t0.strftime("%Y-%m-%d %H:%M:%S")
             fecha_fin = t1.strftime("%Y-%m-%d %H:%M:%S")
-            minutos = int(round(float(r["duracion_min"])))
+            minutos_nuevo = int(round(float(r.get("duracion_min", 0.0))))
 
-            # Determinar cabina
+            # 2) Determinar 'Cabinas'
             if "tabla" in r:
                 cabinas = str(r["tabla"])
             elif "señal_control" in r:
@@ -942,26 +931,104 @@ class HornoBatchAnalyzer:
             else:
                 cabinas = "N/D"
 
-            q = f"""
-                INSERT INTO dbo.SF_TiempoMuerto_Hornos
-                    (Estado, Horno, Cabinas, MinutosInactivo,
-                    FechaInicio, FechaFin, OperarioCierre, Razon, FechaCierre)
-                VALUES
-                    ('Activa',
-                    '{sector}',
-                    '{cabinas}',
-                    {minutos},
-                    '{fecha_ini}',
-                    '{fecha_fin}',
-                    NULL,
-                    NULL,
-                    NULL);
+            # 3) Buscar alerta ACTIVA reciente de la MISMA cabina/horno en SQL
+            #    Condición de solape/continuidad: t0 <= FechaFin + merge_gap
+            q_select = f"""
+                SELECT TOP 1 Id, FechaInicio, FechaFin
+                FROM SF_TiempoMuerto_Hornos WITH (NOLOCK)
+                WHERE Horno='{sector}'
+                AND Cabinas='{cabinas}'
+                ORDER BY FechaInicio DESC;
             """
-            SqlUtilities.insert_database_sf(q)
+            df_exist = SqlUtilities.get_database_sf(q_select)
 
-        print(f"[INFO] Subidos {len(df_agrupada)} episodios TM (Mongo + SQL)")
+            debe_actualizar_sql = False
+            id_exist = None
+            fecha_ini_exist = None
+            fecha_fin_exist = None
 
+            if df_exist is not None and not df_exist.empty:
+                id_exist = df_exist.iloc[0]["Id"]
+                fecha_ini_exist = pd.to_datetime(df_exist.iloc[0]["FechaInicio"])
+                fecha_fin_exist = pd.to_datetime(df_exist.iloc[0]["FechaFin"])
 
+                gap_ok = t0 <= (fecha_fin_exist + pd.Timedelta(minutes=merge_gap_min))
+                solape_ok = t0 <= fecha_fin_exist and t1 >= fecha_ini_exist
+                if gap_ok or solape_ok:
+                    debe_actualizar_sql = True
+
+            if debe_actualizar_sql:
+                # 4) UPDATE: extender FechaFin si el nuevo fin es mayor
+                nuevo_fin = max(fecha_fin_exist, t1)
+                nuevo_fin_str = nuevo_fin.strftime("%Y-%m-%d %H:%M:%S")
+                q_update = f"""
+                    UPDATE SF_TiempoMuerto_Hornos
+                    SET FechaFin = '{nuevo_fin_str}',
+                        MinutosInactivo = DATEDIFF(minute, FechaInicio, '{nuevo_fin_str}')
+                    WHERE Id = {int(id_exist)};
+                """
+                SqlUtilities.insert_database_sf(q_update)
+                print(f"[INFO] SQL TM upsert → UPDATE Id={id_exist} hasta {nuevo_fin_str}")
+            else:
+                # 5) INSERT: nueva alerta activa
+                desc = (
+                    f"Tiempo muerto desde {t0:%Y-%m-%d %H:%M:%S} hasta {t1:%Y-%m-%d %H:%M:%S} "
+                    f"- {float(r.get('duracion_min', 0.0)):.1f} min"
+                )
+                q_insert = f"""
+                    INSERT INTO SF_TiempoMuerto_Hornos
+                        (Estado, Horno, Cabinas, MinutosInactivo,
+                        FechaInicio, FechaFin, OperarioCierre, Razon, FechaCierre)
+                    VALUES
+                        ('Activa',
+                        '{sector}',
+                        '{cabinas}',
+                        {minutos_nuevo},
+                        '{fecha_ini}',
+                        '{fecha_fin}',
+                        NULL, NULL, NULL);
+                """
+                SqlUtilities.insert_database_sf(q_insert)
+                print(f"[INFO] SQL TM upsert → INSERT {sector}/{cabinas} {fecha_ini} → {fecha_fin}")
+
+            # ===== Mongo: upsert por (Sector, Cabinas, Estado='Activa', Anomalia='Tiempo muerto') =====
+            # Añadimos 'Cabinas' al documento para poder identificar la alerta.
+            try:
+                doc_exist = col.find_one({
+                    "Sector": sector,
+                    "Anomalia": "Tiempo muerto",
+                    "Cabinas": cabinas,
+                    "Estado": "Activa"
+                })
+
+                if doc_exist:
+                    # Extender ventana si el fin nuevo es mayor
+                    fin_exist = pd.to_datetime(doc_exist.get("FechaFin")) if doc_exist.get("FechaFin") else None
+                    if fin_exist is None or t1 > fin_exist:
+                        col.update_one(
+                            {"_id": doc_exist["_id"]},
+                            {"$set": {
+                                "Descripcion": f"Tiempo muerto desde {t0:%Y-%m-%d %H:%M:%S} hasta {t1:%Y-%m-%d %H:%M:%S}",
+                                "FechaFin": t1
+                            }}
+                        )
+                        print(f"[INFO] Mongo TM upsert → UPDATE {_id if (_id:=doc_exist.get('_id')) else ''}")
+                else:
+                    col.insert_one({
+                        "Sector": sector,
+                        "Variable": "Temperatura",
+                        "Anomalia": "Tiempo muerto",
+                        "Cabinas": cabinas,
+                        "Descripcion": f"Tiempo muerto desde {t0:%Y-%m-%d %H:%M:%S} hasta {t1:%Y-%m-%d %H:%M:%S} - {float(r.get('duracion_min', 0.0)):.1f} min",
+                        "Estado": "Activa",
+                        "Atendida": False,
+                        "FechaCreacion": datetime.now(),
+                        "FechaFin": t1,
+                        "FechaCierre": None,
+                    })
+                    print(f"[INFO] Mongo TM upsert → INSERT {sector}/{cabinas}")
+            except Exception as e:
+                print(f"[WARN] Mongo TM upsert falló: {e}")
 
 
     def enviar_whatsapp(
@@ -1083,8 +1150,9 @@ class HornoBatchAnalyzer:
             return
 
         if save_sql:
-            print(f"[INFO] Subiendo {len(df_epi)} episodios TM (Mongo + SQL)...")
-            self._subir_mongo_sql(df_epi, sector=sector)
+            print(f"[INFO] Upsert TM (Mongo + SQL) sobre {len(df_epi)} episodios...")
+            # Usa el mismo gap que agrupaste o el que te convenga para continuidad
+            self._upsert_tm_mongo_sql(df_epi, sector=sector, merge_gap_min=max_gap_min)
         print("[INFO] Enviando Mensaje por Whatsapp")
         #self.enviar_whatsapp()
         print("[INFO] Ejecución TM finalizada")
@@ -1299,8 +1367,9 @@ class HornoBatchAnalyzer:
                 last_non_empty_df_epi = df_epi
 
             if save_sql:
-                print(f"[INFO] Subiendo {0 if df_epi is None else len(df_epi)} episodios TM (Mongo + SQL)...")
-                self._subir_mongo_sql(df_epi, sector=sector)
+                n = 0 if df_epi is None else len(df_epi)
+                print(f"[INFO] Upsert TM (Mongo + SQL) sobre {n} episodios...")
+                self._upsert_tm_mongo_sql(df_epi, sector=sector, merge_gap_min=max_gap_min)
 
             print("[INFO] Ejecución TM finalizada para tabla actual")
 
