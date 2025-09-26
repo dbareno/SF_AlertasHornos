@@ -124,7 +124,7 @@ class AlertaCurvaturas:
             texto += f"{etiqueta_actual} {i+1}:\n"
             for col in df.columns:
                 texto += f"{col}: {row[col]}\n"
-            texto += "\n"+('-🔥'*10)+'\n'  # salto entre piezas
+            texto += "\n"+('-'*10)+'\n'  # salto entre piezas
 
         return texto
 
@@ -264,16 +264,16 @@ class AlertaCurvaturas:
             print("[INFO] Generando alerta en MongoDB y SQL")
             self.generar_alerta_agrupada_mongo(df_fuera_estandar)
 
-            #self.enviar_reporte(df_fuera_estandar, alerta_encontrada)
+            self.enviar_reporte(df_fuera_estandar, alerta_encontrada)
 
             df_str = self.df_a_texto_personalizado(df_fuera_estandar, lbl_msj='SALH')
             bot = BotWhatsapp(grupo="Gestión Hornos")
-            #bot.enviar_mensaje(df_str)
+            bot.enviar_mensaje(df_str)
 
         if not alerta_encontrada:
             print("[INFO] No se encontraron alertas")
             df = pd.DataFrame()
-            #enviar_reporte(df, alerta_encontrada)
+            #self.enviar_reporte(df, alerta_encontrada)
 
         # # Reemplazar valores > 10 con NaN
         # df[curv_columns] = df[curv_columns].where(df[curv_columns] <= 8, np.nan)
