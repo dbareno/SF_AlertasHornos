@@ -1,0 +1,86 @@
+%%{init: {'theme': 'forest',
+'themeVariables': { 'primaryColor': '#ffcccc','fontSize': '30px'}}}%%
+flowchart TD
+    A((Alerta de temperatura detectada))
+    A --> B{Seleccionar etapa}
+
+    %% Etapas
+    PRE[Precalentamientos]
+    CUR[Curvado]
+    ENF[Enfriamientos]
+    E3[Enfriamiento 3]
+
+    B --> PRE
+    B --> CUR
+    B --> ENF
+    B --> E3
+
+    %% Mantenimiento
+    MTTO_GAS[/Mantenimiento:<br/>Verificar línea de gas/]
+    MTTO_RES[/Mantenimiento:<br/>Verificar resistencias/]
+
+    %% --- Precalentamientos ---
+    PRE --> PRE_T{Tipo de alerta}
+    PRE_T -->|Superior| PRE_S[Superior]
+    PRE_T -->|Inferior| PRE_I[Inferior]
+
+    PRE_S --> PRE_OP1[/Operario:<br/>Verificar apertura válvula de gas/]
+    PRE_OP1 --> PRE_OP2[/Operario:<br/>Reducir gas y ajustar receta<br/>hasta valores estándar/]
+    PRE_OP2 --> PRE_OP3[/Operario:<br/>Bajar valor de la receta<br/>si está muy por encima/]
+    PRE_OP3 --> MTTO_GAS
+    PRE_OP3 --> MTTO_RES
+
+    PRE_I --> PRE_OPI1[/Operario:<br/>Acciones básicas caso INFERIOR/]
+    PRE_OPI1 --> PRE_OPI2[/Operario:<br/>Extender tiempo de la receta<br/>para alcanzar temperatura/]
+    PRE_OPI2 --> MTTO_GAS
+    PRE_OPI2 --> MTTO_RES
+
+    %% --- Curvado ---
+    CUR --> CUR_T{Tipo de alerta}
+    CUR_T -->|Superior| CUR_S[Superior]
+    CUR_T -->|Inferior| CUR_I[Inferior]
+
+    CUR_S --> CUR_OPS[/Operario:<br/>Acciones Curvado Superior/]
+    CUR_OPS --> CUR_OPS2[/Operario:<br/>Bajar valor de la receta<br/>si está muy por encima/]
+    CUR_OPS2 --> MTTO_GAS
+    CUR_OPS2 --> MTTO_RES
+
+    CUR_I --> CUR_OPI[/Operario:<br/>Acciones Curvado Inferior/]
+    CUR_OPI --> CUR_OPI2[/Operario:<br/>Extender tiempo de la receta<br/>para alcanzar temperatura/]
+    CUR_OPI2 --> MTTO_GAS
+    CUR_OPI2 --> MTTO_RES
+
+    %% --- Enfriamientos (generales) ---
+    ENF --> ENF_T{Tipo de alerta}
+    ENF_T -->|Superior| ENF_S[Superior]
+    ENF_T -->|Inferior| ENF_I[Inferior]
+
+    ENF_S --> ENF_OPS[/Operario:<br/>Acciones Enfriamiento Superior/]
+    ENF_OPS --> ENF_OPS2[/Operario:<br/>Bajar valor de la receta<br/>si está muy por encima/]
+    ENF_OPS2 --> MTTO_GAS
+    ENF_OPS2 --> MTTO_RES
+
+    ENF_I --> ENF_OPI[/Operario:<br/>Acciones Enfriamiento Inferior/]
+    ENF_OPI --> ENF_OPI2[/Operario:<br/>Extender tiempo de la receta<br/>para alcanzar temperatura/]
+    ENF_OPI2 --> MTTO_GAS
+    ENF_OPI2 --> MTTO_RES
+
+    %% --- Enfriamiento 3 (específico) ---
+    E3 --> E3_T{Tipo de alerta}
+    E3_T -->|Superior| E3_S[Superior]
+    E3_T -->|Inferior| E3_I[Inferior]
+
+    E3_S --> E3_OP1[/Operario:<br/>Abrir todos los dampers/]
+    E3_OP1 --> E3_OP2[/Operario:<br/>Activar ventiladores faltantes/]
+    E3_OP2 --> E3_OP3[/Operario:<br/>Bajar valor de la receta<br/>si está muy por encima/]
+    E3_OP3 --> MTTO_GAS
+    E3_OP3 --> MTTO_RES
+
+    E3_I --> E3_OPI[/Operario:<br/>Acciones Enfriamiento 3 Inferior/]
+    E3_OPI --> E3_OPI2[/Operario:<br/>Extender tiempo de la receta<br/>para alcanzar temperatura/]
+    E3_OPI2 --> MTTO_GAS
+    E3_OPI2 --> MTTO_RES
+
+    %% Cierre
+    MTTO_GAS --> C[Registrar acciones y resultados en el sistema]
+    MTTO_RES --> C
