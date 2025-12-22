@@ -22,14 +22,16 @@ class AuditorPruebasAgua:
                         Orden,
                         Puestodetrabajo,
                         KeyModel,
-                        Vehiculo
+                        Vehiculo,
+                        CodTipoPieza
                     FROM 
                         TCAL_CALENDARIO_COLOMBIA_DIRECT
                     WHERE 
-                        KeyModel IN ('SALH', 'RECORTE', 'PULMAN', 'PREENSA', 'PULOFF')
+                        KeyModel IN ('PULMAN', 'PULOFF', 'PREENSA')
                         AND NivelAGP <> 'NO AP'
                         AND NivelAGP > '06'
                         AND Vehiculo <> '* PROBETAS ESTANDAR * 0'
+                        AND CodTipoPieza IN (1,2,3,4)
                 """
         
         self.query_l42_5 = """
@@ -38,13 +40,15 @@ class AuditorPruebasAgua:
                         Orden,
                         Puestodetrabajo,
                         KeyModel,
-                        Vehiculo
+                        Vehiculo,
+                        CodTipoPieza
                     FROM
                         TCAL_CALENDARIO_COLOMBIA_DIRECT
                     WHERE 
                         Formula = 'L42-5'
-                        AND KeyModel IN ('SALH', 'RECORTE', 'PULMAN', 'PREENSA', 'PULOFF')
-						AND CodTipoPieza = 0
+                        AND KeyModel IN ('PULMAN', 'PULOFF', 'PREENSA')
+						AND CodTipoPieza IN (1,2,3,4)
+                        --AND CodTipoPieza = 0
 						AND Vehiculo like 'CHEVROLET%'
                     """
 
@@ -54,13 +58,15 @@ class AuditorPruebasAgua:
                         Orden,
                         Puestodetrabajo,
                         KeyModel,
-                        Vehiculo
+                        Vehiculo,
+                        CodTipoPieza
                     FROM
                         TCAL_CALENDARIO_COLOMBIA_DIRECT
                     WHERE 
                         Vehiculo = 'MERCEDES BENZ SPRINTER 144 4D VAN'
-                        AND KeyModel IN ('SALH', 'RECORTE', 'PULMAN', 'PREENSA', 'PULOFF')
-                        AND CodTipoPieza = 0
+                        AND KeyModel IN ('PULMAN', 'PULOFF', 'PREENSA')
+                        --AND CodTipoPieza = 0
+                        AND CodTipoPieza IN (1,2,3,4)
                     """
 
         self.query_boro = """
@@ -197,13 +203,17 @@ class AuditorPruebasAgua:
         # Asume que df_requeridos_h2o ya tiene columnas Orden, KeyModel y Vehiculo
         for _, row in self.df_requeridos_h2o.iterrows():
             lines.append(
-                f"Orden: {row['Orden']} - KeyModel: {row['KeyModel']} - Veh: {row['Vehiculo']}"
+                f"Orden: {row['Orden']} - KeyModel: {row['KeyModel']} - Veh: {row['Vehiculo']} - Cod: {row['CodTipoPieza']}"
             )
 
         mensaje = header + "\n".join(lines)
 
-        bot = BotWhatsapp(grupo="Alertas Hornos")
+
+        bot = BotWhatsapp(grupo="Alertas Hornos") 
         bot.enviar_mensaje(mensaje)
+        bot = BotWhatsapp(grupo="SWAT Rechazos y reproceso") 
+        bot.enviar_mensaje(mensaje)
+        
         print("[INFO] Mensaje de alerta H2O enviado por WhatsApp")
 
 

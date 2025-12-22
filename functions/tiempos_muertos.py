@@ -611,76 +611,55 @@ class HornoBatchAnalyzer:
         min_duracion_min: float = 0.0,
     ) -> pd.DataFrame:
         """
-        Agrupa puntos de alerta consecutivos en episodios por señal y tipo.
+        Agrupa puntos de alerta consecutivos en episodios por señal y tipo, y calcula métricas agregadas.
+        Ahora incluye la temperatura promedio del episodio en la columna 'temp_prom'.
 
         Parámetros
         ----------
         desviaciones_df : pandas.DataFrame
-            Debe contener: ['TIEMPO','señal_control','tipo_alerta','desviacion',
-            'DATO_setpoint','DATO_control'].
+            Requiere: ['TIEMPO','señal_control','tipo_alerta','desviacion',
+                    'DATO_setpoint','DATO_control'].
         max_gap_min : int
-            Máxima separación en minutos entre puntos consecutivos para
-            considerarlos del mismo episodio.
+            Máxima separación en minutos entre puntos consecutivos para el mismo episodio.
         zona_regex : str
-            Patrón para extraer la zona desde `señal_control`.
+            Patrón para extraer la ZONA desde 'señal_control'.
+        min_duracion_min : float
+            Filtra episodios con duración menor a este umbral.
 
         Retorna
         -------
         pandas.DataFrame
-            Episodios ordenados con agregados de duración y métricas.
-
-        Notas
-        -----
-        - La duración agrega la cadencia mediana para cubrir el “ancho” del
-          último punto cuando aplica.
-        - Si faltan columnas, retorna un DataFrame vacío con el esquema esperado.
+            Columnas:
+            ['señal_control','tipo_alerta','ZONA','t_inicio','t_fin','duracion_min',
+            'n_puntos','desviacion_max','desviacion_prom','setpoint_prom',
+            'control_max','control_min','temp_prom']
         """
         cols_out = [
-            "señal_control",
-            "tipo_alerta",
-            "ZONA",
-            "t_inicio",
-            "t_fin",
-            "duracion_min",
-            "n_puntos",
-            "desviacion_max",
-            "desviacion_prom",
-            "setpoint_prom",
-            "control_max",
-            "control_min",
+            "señal_control", "tipo_alerta", "ZONA",
+            "t_inicio", "t_fin", "duracion_min", "n_puntos",
+            "desviacion_max", "desviacion_prom", "setpoint_prom",
+            "control_max", "control_min",
+            "temp_prom"  # NUEVO: temperatura promedio del episodio
         ]
 
-        # Validaciones iniciales
         req_cols = {
-            "TIEMPO",
-            "señal_control",
-            "tipo_alerta",
-            "desviacion",
-            "DATO_setpoint",
-            "DATO_control",
+            "TIEMPO", "señal_control", "tipo_alerta",
+            "desviacion", "DATO_setpoint", "DATO_control"
         }
         if desviaciones_df is None or desviaciones_df.empty:
             return pd.DataFrame(columns=cols_out)
         if not req_cols.issubset(desviaciones_df.columns):
-            # columnas faltantes → devolver marco vacío con esquema esperado
             return pd.DataFrame(columns=cols_out)
 
         df = desviaciones_df.copy()
-
-        # Normalización de tiempo y orden
         df["TIEMPO"] = pd.to_datetime(df["TIEMPO"])
-        df = df.sort_values(["señal_control", "tipo_alerta", "TIEMPO"]).reset_index(
-            drop=True
-        )
+        df = df.sort_values(["señal_control", "tipo_alerta", "TIEMPO"]).reset_index(drop=True)
 
         episodios = []
-        # Agrupar por señal y tipo de alerta
-        for (senial, tipo), g in df.groupby(
-            ["señal_control", "tipo_alerta"], sort=False
-        ):
+        for (senial, tipo), g in df.groupby(["señal_control", "tipo_alerta"], sort=False):
             g = g.sort_values("TIEMPO").reset_index(drop=True)
 
-            # Inicio de episodio cuando el gap > max_gap_min (el primer punto también inicia episodio)
+            # Corte de episodios por gap de tiempo
             gaps = g["TIEMPO"].diff().gt(pd.Timedelta(minutes=max_gap_min)).fillna(True)
             g["episodio_id"] = gaps.cumsum()
 
@@ -690,17 +669,11 @@ class HornoBatchAnalyzer:
                 t0 = h["TIEMPO"].iloc[0]
                 t1 = h["TIEMPO"].iloc[-1]
 
-                # Cadencia mediana (para sumar "ancho" del último punto)
+                # Cadencia mediana para cubrir el ancho del último punto
                 diffs = h["TIEMPO"].diff().dropna()
-                cad_min = (
-                    (diffs.dt.total_seconds().median() / 60.0)
-                    if not diffs.empty
-                    else 0.0
-                )
-
+                cad_min = (diffs.dt.total_seconds().median() / 60.0) if not diffs.empty else 0.0
                 dur_min = max((t1 - t0).total_seconds() / 60.0 + cad_min, cad_min)
 
-                # Extraer ZONA desde el nombre de la señal
                 m = re.search(zona_regex, str(senial))
                 zona = m.group(1) if m else "ZonaDesconocida"
 
@@ -717,6 +690,7 @@ class HornoBatchAnalyzer:
                     "setpoint_prom": float(h["DATO_setpoint"].mean()),
                     "control_max": float(h["DATO_control"].max()),
                     "control_min": float(h["DATO_control"].min()),
+                    "temp_prom": float(h["DATO_control"].mean())
                 }
                 episodios.append(episodio)
 
@@ -724,12 +698,12 @@ class HornoBatchAnalyzer:
         if res.empty:
             return res
 
-        # Filtro por duración mínima
         if min_duracion_min and min_duracion_min > 0:
             res = res[res["duracion_min"] >= float(min_duracion_min)]
 
         print(f"\nAgrupación de alertas en {len(res)} episodios (gap máximo {max_gap_min} min, filtro >= {min_duracion_min} min)")
         return res.sort_values(["señal_control", "t_inicio"]).reset_index(drop=True)
+
 
     def plot_results(self, save_path: Optional[str] = None) -> None:
         """
@@ -891,37 +865,32 @@ class HornoBatchAnalyzer:
                             sector: str,
                             merge_gap_min: int = 10) -> None:
         """
-        UPSERT de episodios TM en SQL (tabla dbo.SF_TiempoMuerto_Hornos) y Mongo (col 'AlertasSalidaHornos').
+        UPSERT de episodios TM en SQL (dbo.SF_TiempoMuerto_Hornos) y Mongo.
+        Ahora registra/actualiza la columna 'Temperatura' con el promedio del episodio.
 
-        Regla de fusión (por Cabinas y Horno):
-        - Si existe una alerta ACTIVA cuya FechaFin está a <= merge_gap_min minutos del t_inicio del nuevo episodio
-        (o lo solapa), se ACTUALIZA esa alerta:
-            FechaFin := max(FechaFin, t_fin_nuevo)
-            MinutosInactivo := DATEDIFF(minute, FechaInicio, FechaFin)
-        Se mantiene Estado='Activa' y FechaCierre=NULL.
-        - En caso contrario se inserta una nueva alerta 'Activa'.
-
-        Notas:
-        - 'Cabinas' se obtiene desde r['tabla'] si existe, si no desde 'señal_control' o 'ZONA'.
-        - En Mongo se localiza por (Sector, Anomalia='Tiempo muerto', Cabinas, Estado='Activa').
+        Regla SQL:
+        - INSERT: Temperatura := temp_prom del episodio.
+        - UPDATE (extensión/continuidad del último registro): calcula un promedio ponderado
+        simple usando los minutos ya acumulados vs los minutos del episodio nuevo.
+        Nota: si hay solape parcial, se asume la duración del episodio como contribución.
         """
         if df_agrupada is None or df_agrupada.empty:
             print("[INFO] No hay episodios de TM para upsert")
             return
 
-        # --- Preparación de conectores
         mongo = MongoConnector()
         col = mongo.db["AlertasSalidaHornos"]
 
         for _, r in df_agrupada.iterrows():
-            # 1) Normalización de datos base
             t0 = pd.to_datetime(r["t_inicio"])
             t1 = pd.to_datetime(r["t_fin"])
             fecha_ini = t0.strftime("%Y-%m-%d %H:%M:%S")
             fecha_fin = t1.strftime("%Y-%m-%d %H:%M:%S")
             minutos_nuevo = int(round(float(r.get("duracion_min", 0.0))))
+            temp_prom = float(r.get("temp_prom", np.nan))
+            temp_str = f"{temp_prom:.1f}" if not np.isnan(temp_prom) else "NULL"
 
-            # 2) Determinar 'Cabinas'
+            # Cabinas
             if "tabla" in r:
                 cabinas = str(r["tabla"])
             elif "señal_control" in r:
@@ -931,13 +900,11 @@ class HornoBatchAnalyzer:
             else:
                 cabinas = "N/D"
 
-            # 3) Buscar alerta ACTIVA reciente de la MISMA cabina/horno en SQL
-            #    Condición de solape/continuidad: t0 <= FechaFin + merge_gap
+            # Buscar último registro para este horno/cabinas
             q_select = f"""
-                SELECT TOP 1 Id, FechaInicio, FechaFin
+                SELECT TOP 1 Id, FechaInicio, FechaFin, MinutosInactivo, Temperatura
                 FROM SF_TiempoMuerto_Hornos WITH (NOLOCK)
-                WHERE Horno='{sector}'
-                AND Cabinas='{cabinas}'
+                WHERE Horno='{sector}' AND Cabinas='{cabinas}'
                 ORDER BY FechaInicio DESC;
             """
             df_exist = SqlUtilities.get_database_sf(q_select)
@@ -946,11 +913,15 @@ class HornoBatchAnalyzer:
             id_exist = None
             fecha_ini_exist = None
             fecha_fin_exist = None
+            min_inac_exist = None
+            temp_exist = None
 
             if df_exist is not None and not df_exist.empty:
-                id_exist = df_exist.iloc[0]["Id"]
+                id_exist = int(df_exist.iloc[0]["Id"])
                 fecha_ini_exist = pd.to_datetime(df_exist.iloc[0]["FechaInicio"])
                 fecha_fin_exist = pd.to_datetime(df_exist.iloc[0]["FechaFin"])
+                min_inac_exist = int(df_exist.iloc[0]["MinutosInactivo"]) if not pd.isna(df_exist.iloc[0]["MinutosInactivo"]) else 0
+                temp_exist = float(df_exist.iloc[0]["Temperatura"]) if "Temperatura" in df_exist.columns and not pd.isna(df_exist.iloc[0]["Temperatura"]) else None
 
                 gap_ok = t0 <= (fecha_fin_exist + pd.Timedelta(minutes=merge_gap_min))
                 solape_ok = t0 <= fecha_fin_exist and t1 >= fecha_ini_exist
@@ -958,41 +929,61 @@ class HornoBatchAnalyzer:
                     debe_actualizar_sql = True
 
             if debe_actualizar_sql:
-                # 4) UPDATE: extender FechaFin si el nuevo fin es mayor
+                # Extiende fin y recalcula minutos
                 nuevo_fin = max(fecha_fin_exist, t1)
                 nuevo_fin_str = nuevo_fin.strftime("%Y-%m-%d %H:%M:%S")
+
+                # Promedio ponderado simple para Temperatura
+                # Nota: contribución nueva ~ 'minutos_nuevo' del episodio agrupado.
+                if temp_prom and not np.isnan(temp_prom):
+                    if temp_exist is None:
+                        nueva_temp_expr = f"{temp_prom}"
+                    else:
+                        # (Temp_exist * min_exist + temp_prom * minutos_nuevo) / (min_exist + minutos_nuevo)
+                        # Evita división por 0 con NULLIF
+                        nueva_temp_expr = f"""ROUND(    (
+                            (ISNULL(Temperatura,0)*ISNULL(MinutosInactivo,0) + ({temp_prom}*{max(minutos_nuevo,0)})) * 1.0
+                            / NULLIF(ISNULL(MinutosInactivo,0)+{max(minutos_nuevo,0)}, 0)
+                        ),1)"""
+                else:
+                    # Si no tenemos temp_prom, mantiene la existente
+                    nueva_temp_expr = "Temperatura"
+
                 q_update = f"""
                     UPDATE SF_TiempoMuerto_Hornos
                     SET FechaFin = '{nuevo_fin_str}',
-                        MinutosInactivo = DATEDIFF(minute, FechaInicio, '{nuevo_fin_str}')
-                    WHERE Id = {int(id_exist)};
+                        MinutosInactivo = DATEDIFF(minute, FechaInicio, '{nuevo_fin_str}'),
+                        Temperatura = {nueva_temp_expr}
+                    WHERE Id = {id_exist};
                 """
                 SqlUtilities.insert_database_sf(q_update)
-                print(f"[INFO] SQL TM upsert → UPDATE Id={id_exist} hasta {nuevo_fin_str}")
+                print(f"[INFO] SQL TM upsert → UPDATE Id={id_exist} hasta {nuevo_fin_str} (Temperatura actualizada)")
             else:
-                # 5) INSERT: nueva alerta activa
+                # INSERT nuevo episodio
                 desc = (
                     f"Tiempo muerto desde {t0:%Y-%m-%d %H:%M:%S} hasta {t1:%Y-%m-%d %H:%M:%S} "
                     f"- {float(r.get('duracion_min', 0.0)):.1f} min"
                 )
+                # Usa temp_prom si existe; de lo contrario NULL
+
                 q_insert = f"""
                     INSERT INTO SF_TiempoMuerto_Hornos
-                        (Estado, Horno, Cabinas, MinutosInactivo,
+                        (Estado, Horno, Cabinas, MinutosInactivo, Temperatura,
                         FechaInicio, FechaFin, OperarioCierre, Razon, FechaCierre)
                     VALUES
                         ('Activa',
                         '{sector}',
                         '{cabinas}',
                         {minutos_nuevo},
+                        {temp_str},
                         '{fecha_ini}',
                         '{fecha_fin}',
                         NULL, NULL, NULL);
                 """
                 SqlUtilities.insert_database_sf(q_insert)
-                print(f"[INFO] SQL TM upsert → INSERT {sector}/{cabinas} {fecha_ini} → {fecha_fin}")
+                print(f"[INFO] SQL TM upsert → INSERT {sector}/{cabinas} {fecha_ini} → {fecha_fin} (Temperatura={temp_str})")
 
-            # ===== Mongo: upsert por (Sector, Cabinas, Estado='Activa', Anomalia='Tiempo muerto') =====
-            # Añadimos 'Cabinas' al documento para poder identificar la alerta.
+            # ===== Mongo: igual que antes =====
             try:
                 doc_exist = col.find_one({
                     "Sector": sector,
@@ -1000,9 +991,7 @@ class HornoBatchAnalyzer:
                     "Cabinas": cabinas,
                     "Estado": "Activa"
                 })
-
                 if doc_exist:
-                    # Extender ventana si el fin nuevo es mayor
                     fin_exist = pd.to_datetime(doc_exist.get("FechaFin")) if doc_exist.get("FechaFin") else None
                     if fin_exist is None or t1 > fin_exist:
                         col.update_one(
@@ -1012,7 +1001,7 @@ class HornoBatchAnalyzer:
                                 "FechaFin": t1
                             }}
                         )
-                        print(f"[INFO] Mongo TM upsert → UPDATE {_id if (_id:=doc_exist.get('_id')) else ''}")
+                        print(f"[INFO] Mongo TM upsert → UPDATE {doc_exist.get('_id')}")
                 else:
                     col.insert_one({
                         "Sector": sector,
@@ -1029,6 +1018,7 @@ class HornoBatchAnalyzer:
                     print(f"[INFO] Mongo TM upsert → INSERT {sector}/{cabinas}")
             except Exception as e:
                 print(f"[WARN] Mongo TM upsert falló: {e}")
+
 
 
     def enviar_whatsapp(
@@ -1205,8 +1195,10 @@ class HornoBatchAnalyzer:
             ax = plt.gca()
 
             for tname, g in sub.groupby("tabla_norm", sort=False):
+                #Reducir texto para simplificar los labels
+                base_label = tname.split('_', 1)[0] if isinstance(tname, str) else tname
                 # Línea base: todo el rango disponible de PLOT
-                ax.plot(g["TIEMPO_ORIGINAL"], g["DATO"], label=tname, linewidth=1.5)
+                ax.plot(g["TIEMPO_ORIGINAL"], g["DATO"], label=base_label, linewidth=1.5)
 
                 # Ventana de análisis desacoplada sin crear columnas duplicadas
                 if ini_ana and fin_ana:
@@ -1236,7 +1228,7 @@ class HornoBatchAnalyzer:
                             s=25,
                             marker="x",
                             c= 'black',
-                            label=f"{tname} (TM ventana análisis)",
+                            label=base_label,
                             zorder=5,
                         )
 

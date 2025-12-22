@@ -737,23 +737,6 @@ class CicloTermicoAlertas:
         ciclos, fig, horno_ret, desviaciones, reporte = self.analizar_ciclos(fecha_inicio, fecha_actual, horno_unico)
         # self.guardar_anomalias(desviaciones, horno_unico)
 
-        # 3) Opción B (comentada): ejemplo batch con procesar_hornos
-        """
-        input_df = pd.DataFrame([{
-            'HORNO': '01-HCS03',
-            'DateFormat': fecha_inicio,   # Debe tener el formato '%Y-%m-%d %H:%M:%S'
-            'TXT_MATERIAL': 'N/A',
-            'ORDEN': 'N/A'
-        }])
-
-        results_df, figura = self.procesar_hornos(
-            input_df=input_df,
-            hours_plus_start_time=1,
-            output_dir="resultados_matrizCurvado",
-            save_results=True,
-            save_anomalies=True
-        )
-        """
         if hasattr(self, 'df_alertas_agrupadas') and self.df_alertas_agrupadas is not None and not self.df_alertas_agrupadas.empty:
             print(f"[INFO] Subiendo {len(self.df_alertas_agrupadas)} episodios agrupados (Mongo + SQL)...")
             self.generar_alertas_desviacion_mongo_sql(self.df_alertas_agrupadas, horno_ret)

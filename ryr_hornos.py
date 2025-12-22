@@ -1,5 +1,5 @@
 from dotenv import dotenv_values
-from alerta_whatsapp import BotWhatsapp
+from functions.alerta_whatsapp import BotWhatsapp
 import pandas as pd
 import matplotlib.pyplot as plt
 import pandas as pd
