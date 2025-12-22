@@ -1,6 +1,8 @@
-%%{init: {'theme': 'forest',
-'themeVariables': { 'primaryColor': '#ffcccc','fontSize': '30px'}}}%%
+%%{init: {'theme': 'forest','themeVariables': { 'primaryColor': '#ffcccc','fontSize': '30px'}}}%%
 flowchart TD
+    %% =========================
+    %% INICIO
+    %% =========================
     A((Alerta de temperatura detectada))
     A --> B{Seleccionar etapa}
 
@@ -15,72 +17,72 @@ flowchart TD
     B --> ENF
     B --> E3
 
+    %% =========================
+    %% NODOS COMPARTIDOS
+    %% =========================
     %% Mantenimiento
-    MTTO_GAS[/Mantenimiento:<br/>Verificar línea de gas/]
-    MTTO_RES[/Mantenimiento:<br/>Verificar resistencias/]
+    MTTO_GAS[/Mantenimiento:<br/>Diagnóstico línea/flautas/válvulas de gas/]
+    MTTO_RES[/Mantenimiento:<br/>Diagnóstico resistencias/]
+    MTTO_ENF[/Mantenimiento:<br/>Diagnóstico variador/ventiladores/dampers/]
 
-    %% --- Precalentamientos ---
-    PRE --> PRE_T{Tipo de alerta}
-    PRE_T -->|Superior| PRE_S[Superior]
-    PRE_T -->|Inferior| PRE_I[Inferior]
+    %% Escalamiento a Ingeniería
+    IP[[Ingeniero de Producción:<br/>Analizar cargue/masa y receta]]
+    IP_DEC{¿Causa por cargue/masa/receta?}
+    IP --> IP_DEC
+    IP_DEC -->|Sí| APL_REC[[Aplicar cambios de cargue/receta/tiempos<br/>y estandarizar]]
+    IP_DEC -->|No| ESC_MTTO[[Escalar a Mantenimiento para<br/>revisión integral de capacidad]]
+    APL_REC --> C[Registrar acciones y resultados en el sistema]
+    ESC_MTTO --> C
 
-    PRE_S --> PRE_OP1[/Operario:<br/>Verificar apertura válvula de gas/]
-    PRE_OP1 --> PRE_OP2[/Operario:<br/>Reducir gas y ajustar receta<br/>hasta valores estándar/]
-    PRE_OP2 --> PRE_OP3[/Operario:<br/>Bajar valor de la receta<br/>si está muy por encima/]
-    PRE_OP3 --> MTTO_GAS
-    PRE_OP3 --> MTTO_RES
+    %% Cierre directo
+    CIERRE([Cerrar evento y registrar]) --> C
 
-    PRE_I --> PRE_OPI1[/Operario:<br/>Acciones básicas caso INFERIOR/]
-    PRE_OPI1 --> PRE_OPI2[/Operario:<br/>Extender tiempo de la receta<br/>para alcanzar temperatura/]
-    PRE_OPI2 --> MTTO_GAS
-    PRE_OPI2 --> MTTO_RES
+    %% =========================
+    %% CASO 1: CALENTAMIENTO<br/>NO ALCANZA SETPOINT A TIEMPO
+    %% =========================
+    subgraph CAL[Calentamiento: no alcanza setpoint en el tiempo]
+      direction TB
 
-    %% --- Curvado ---
-    CUR --> CUR_T{Tipo de alerta}
-    CUR_T -->|Superior| CUR_S[Superior]
-    CUR_T -->|Inferior| CUR_I[Inferior]
+      %% Precalentamientos
+      PRE --> PRE_OP1[/Operario:<br/>Verificar flautas de gas y apertura de válvulas/]
+      PRE_OP1 --> PRE_OK{¿Gas/válvulas OK?}
+      PRE_OK -->|No| MTTO_GAS
+      PRE_OK -->|Sí| PRE_PERS{¿Persiste la alerta?}
+      PRE_PERS -->|No| CIERRE
+      PRE_PERS -->|Sí| IP
 
-    CUR_S --> CUR_OPS[/Operario:<br/>Acciones Curvado Superior/]
-    CUR_OPS --> CUR_OPS2[/Operario:<br/>Bajar valor de la receta<br/>si está muy por encima/]
-    CUR_OPS2 --> MTTO_GAS
-    CUR_OPS2 --> MTTO_RES
+      %% Curvado
+      CUR --> CUR_OP1[/Operario:<br/>Verificar estado de resistencias/]
+      CUR_OP1 --> CUR_OK{¿Resistencias OK?}
+      CUR_OK -->|No| MTTO_RES
+      CUR_OK -->|Sí| CUR_PERS{¿Persiste la alerta?}
+      CUR_PERS -->|No| CIERRE
+      CUR_PERS -->|Sí| IP
+    end
 
-    CUR_I --> CUR_OPI[/Operario:<br/>Acciones Curvado Inferior/]
-    CUR_OPI --> CUR_OPI2[/Operario:<br/>Extender tiempo de la receta<br/>para alcanzar temperatura/]
-    CUR_OPI2 --> MTTO_GAS
-    CUR_OPI2 --> MTTO_RES
+    %% =========================
+    %% CASO 2: ENFRIAMIENTO<br/>NO ALCANZA RANGO
+    %% =========================
+    subgraph FRIO[Enfriamiento: no alcanza rangos de temperatura]
+      direction TB
 
-    %% --- Enfriamientos (generales) ---
-    ENF --> ENF_T{Tipo de alerta}
-    ENF_T -->|Superior| ENF_S[Superior]
-    ENF_T -->|Inferior| ENF_I[Inferior]
+      %% Cadena de verificación común para enfriamientos
+      ENF --> ENF_V1[/Operario:<br/>Verificar variador y frecuencia de ventiladores/]
+      ENF_V1 --> ENF_VOK{¿Variador/frecuencia OK?}
+      ENF_VOK -->|No| MTTO_ENF
+      ENF_VOK -->|Sí| ENF_D1[/Operario:<br/>Inspección visual de dampers/]
+      ENF_D1 --> ENF_DOK{¿Dampers abiertos y funcionales?}
+      ENF_DOK -->|No| MTTO_ENF
+      ENF_DOK -->|Sí| ENF_PERS{¿Persiste la alerta?}
+      ENF_PERS -->|No| CIERRE
+      ENF_PERS -->|Sí| IP
 
-    ENF_S --> ENF_OPS[/Operario:<br/>Acciones Enfriamiento Superior/]
-    ENF_OPS --> ENF_OPS2[/Operario:<br/>Bajar valor de la receta<br/>si está muy por encima/]
-    ENF_OPS2 --> MTTO_GAS
-    ENF_OPS2 --> MTTO_RES
+      %% Enfriamiento 3 reutiliza la misma cadena
+      E3 --> E3_NOTE([Aplican las mismas verificaciones de ENF])
+      E3_NOTE --> ENF_V1
+    end
 
-    ENF_I --> ENF_OPI[/Operario:<br/>Acciones Enfriamiento Inferior/]
-    ENF_OPI --> ENF_OPI2[/Operario:<br/>Extender tiempo de la receta<br/>para alcanzar temperatura/]
-    ENF_OPI2 --> MTTO_GAS
-    ENF_OPI2 --> MTTO_RES
-
-    %% --- Enfriamiento 3 (específico) ---
-    E3 --> E3_T{Tipo de alerta}
-    E3_T -->|Superior| E3_S[Superior]
-    E3_T -->|Inferior| E3_I[Inferior]
-
-    E3_S --> E3_OP1[/Operario:<br/>Abrir todos los dampers/]
-    E3_OP1 --> E3_OP2[/Operario:<br/>Activar ventiladores faltantes/]
-    E3_OP2 --> E3_OP3[/Operario:<br/>Bajar valor de la receta<br/>si está muy por encima/]
-    E3_OP3 --> MTTO_GAS
-    E3_OP3 --> MTTO_RES
-
-    E3_I --> E3_OPI[/Operario:<br/>Acciones Enfriamiento 3 Inferior/]
-    E3_OPI --> E3_OPI2[/Operario:<br/>Extender tiempo de la receta<br/>para alcanzar temperatura/]
-    E3_OPI2 --> MTTO_GAS
-    E3_OPI2 --> MTTO_RES
-
-    %% Cierre
-    MTTO_GAS --> C[Registrar acciones y resultados en el sistema]
+    %% Rutas de mantenimiento al cierre
+    MTTO_GAS --> C
     MTTO_RES --> C
+    MTTO_ENF --> C
