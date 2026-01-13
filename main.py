@@ -95,7 +95,7 @@ def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
                 inactive_temp_threshold=80,
                 inactive_temp_min_threshold=20,
             )
-            save_dir= r'C:\Users\dibareno\AGP GROUP\GRP - SGlass Smart Factory - COLOMBIA - Documentos\General\Reporte actividades\HORNOS'
+            save_dir= r'C:\Users\smartapps\OneDrive - AGP GROUP\GRP - SGlass Smart Factory - COLOMBIA - General\Reporte actividades\HORNOS'
             analyzer.plot_results(save_path= f"{save_dir}/TM_{horno}.png")
             analyzer.ejecutar(
                 modo_tiempo="turno", #turno / delta
@@ -119,7 +119,7 @@ def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
                 inactive_temp_min_threshold=200,
                 neighbors=4
             )
-            save_dir = r"C:\Users\dibareno\AGP GROUP\GRP - SGlass Smart Factory - COLOMBIA - Documentos\General\Reporte actividades\HORNOS"
+            save_dir = r"C:\Users\smartapps\OneDrive - AGP GROUP\GRP - SGlass Smart Factory - COLOMBIA - General\Reporte actividades\HORNOS"
             analyzer.ejecutar_multi_grafica(
                 modo_tiempo="turno",
                 max_gap_min=5,
@@ -152,7 +152,7 @@ def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
                 inactive_temp_min_threshold=200,
                 neighbors=3.5
             )
-            save_dir = r"C:\Users\dibareno\AGP GROUP\GRP - SGlass Smart Factory - COLOMBIA - Documentos\General\Reporte actividades\HORNOS\24h"
+            save_dir = r"C:\Users\smartapps\OneDrive - AGP GROUP\GRP - SGlass Smart Factory - COLOMBIA - General\Reporte actividades\HORNOS\24h"
             analyzer.ejecutar_multi_grafica(
                 modo_tiempo="delta",
                 delta_minutos=1440, #1440
@@ -180,7 +180,7 @@ def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
                     inactive_temp_min_threshold=200,
                     neighbors=3.5
                 )
-                save_dir = r"C:\Users\dibareno\AGP GROUP\GRP - SGlass Smart Factory - COLOMBIA - Documentos\General\Reporte actividades\HORNOS\8H"
+                save_dir = r"C:\Users\smartapps\OneDrive - AGP GROUP\GRP - SGlass Smart Factory - COLOMBIA - General\Reporte actividades\HORNOS\8H"
                 analyzer.ejecutar_multi_grafica(
                     modo_tiempo="delta",
                     delta_minutos=60,
@@ -211,7 +211,7 @@ def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
                 inactive_temp_min_threshold=200,
                 neighbors=3.5
             )
-            save_dir = r"C:\Users\dibareno\AGP GROUP\GRP - SGlass Smart Factory - COLOMBIA - Documentos\General\Reporte actividades\HORNOS\8H"
+            save_dir = r"C:\Users\smartapps\OneDrive - AGP GROUP\GRP - SGlass Smart Factory - COLOMBIA - General\Reporte actividades\HORNOS\8H"
             analyzer.ejecutar_multi_grafica(
                 modo_tiempo="delta",
                 delta_minutos=60,
