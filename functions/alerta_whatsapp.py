@@ -2,7 +2,7 @@ import requests
 import os
 
 class BotWhatsapp:
-    def __init__(self, url_api="http://172.16.51.34:3000/api/mensaje", grupo=None, numero=None):
+    def __init__(self, url_api="http://192.168.2.112:3300/api/mensaje", grupo=None, numero=None):
         """
         Inicializa el bot de WhatsApp.
         - url_api: URL de la API del microservicio
