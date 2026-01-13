@@ -1,3 +1,3 @@
 @echo off
-CALL C:\Users\dibareno\AppData\Local\anaconda3\Scripts\activate.bat Hornos
+CALL C:\Users\smartapps\AppData\Local\anaconda3\Scripts\activate.bat SF_AlertasHornos
 python main.py TM24
