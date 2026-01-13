@@ -22,7 +22,7 @@ class CicloTermicoAlertas:
         :param cred_path: Ruta al archivo .env con las credenciales
         """        
         self.filtro_cabinas = filtro_cabinas
-        self.carpeta_diagramas = r'C:\Users\dibareno\AGP GROUP\GRP - SGlass Smart Factory - COLOMBIA - Documentos\General\Reporte actividades\HORNOS'
+        self.carpeta_diagramas = r'C:\Users\smartapps\OneDrive - AGP GROUP\GRP - SGlass Smart Factory - COLOMBIA - General\Reporte actividades\HORNOS'
         
     def obtener_timestamp_turno_actual(self):
         ahora = datetime.now()  # Asume tz local (Colombia)
