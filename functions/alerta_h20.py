@@ -184,9 +184,9 @@ class AuditorPruebasAgua:
             emails = [
                     "dbareno@agpglass.com",
                     "jcmartinez@agpglass.com",
-                    "sbarreto@agpglass.com",
                     "iguerra@agpglass.com",
-                    "lcantillo@agpglass.com"
+                    "lcantillo@agpglass.com",
+                    "cmartinezg@agpglass.com"
                 ]
             SendEmail.mail_supervisor(
                 self.df_requeridos_h2o, head, subject, description, emails

@@ -220,9 +220,9 @@ class AuditorTemperaturaCurvado:
         emails = [
                     "dbareno@agpglass.com",
                     "jcmartinez@agpglass.com",
-                    "sbarreto@agpglass.com",
                     "iguerra@agpglass.com",
-                    "lcantillo@agpglass.com"
+                    "lcantillo@agpglass.com",
+                    "cmartinezg@agpglass.com"
                 ]
 
         # Envía correo con tabla de datos

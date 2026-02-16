@@ -92,17 +92,19 @@ class AlertaCurvaturas:
                 <p> Hora:{ahora} </p>
                 <p>✅ No se encontraron alertas de curvatura del dia anterior.</p>
                 <p>Esto es un correo enviado automáticamente, atentamente equipo de Curvado AGPsglass Colombia.</p>
-                <p>developed by: ING. Juan Martinez</p>
+                <p>developed by: Juan Martinez</p>
             </div></body></html>
             """
         
         remitente = "pcplanta@agpglass.com"
         password = "AGPglass2021"
-        destinatario = ['dbareno@agpglass.com']
-                        #'jcmartinez@agpglass.com', 'lcantillo@agpglass.com']#,
-                        # 'iguerra@agpglass.com', 'jubojaca@agpglass.com', 
-                        # 'ltovar@agpglass.com']#, 'mcastiblanco@agpglass.com']
-
+        destinatario = ['dbareno@agpglass.com'
+                        'jcmartinez@agpglass.com', 'lcantillo@agpglass.com',
+                         'iguerra@agpglass.com', 'jubojaca@agpglass.com', 
+                         'ltovar@agpglass.com', 'mcastiblanco@agpglass.com',
+                           'ebejarano@agpglass.com', 'eriano@agpglass.com',
+                           'wrubio@agpglass.com']
+#edwin riaño y wilson rubio
         email = EmailMessage()
         email["From"] = remitente
         email["Subject"] = f"Alertas Curvatura SALH - BCurvado"

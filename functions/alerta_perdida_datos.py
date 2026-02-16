@@ -483,9 +483,9 @@ class AuditorPerdidaDatos:
             emails = [
                     "dbareno@agpglass.com",
                     "jcmartinez@agpglass.com",
-                    "sbarreto@agpglass.com",
                     "iguerra@agpglass.com",
-                    "lcantillo@agpglass.com"
+                    "lcantillo@agpglass.com",
+                    "cmartinezg@agpglass.com"
                 ]
             SendEmail.mail_supervisor(
                 self.df_resultados, head, subject, description, emails

@@ -344,10 +344,11 @@ class AuditorEsfuerzos:
                 emails = [
                     "dbareno@agpglass.com",
                     "jcmartinez@agpglass.com",
-                    "sbarreto@agpglass.com",
                     "krobles@agpglass.com",
                     "iguerra@agpglass.com",
-                    "lcantillo@agpglass.com"
+                    "lcantillo@agpglass.com",
+                    "cmartinezg@agpglass.com"
+                    
                 ]
                 SendEmail.mail_supervisor(
                     self.df_sin_base_con_caja, head, subject, description, emails
