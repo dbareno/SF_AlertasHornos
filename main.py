@@ -226,6 +226,10 @@ def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
                 delta_plot_min= 500,
                 min_duracion_min=10,
             )
+    
+    elif opcion == "SINBASE":
+        alerta_sin_base = AlertaPBSSinBase()
+        alerta_sin_base.ejecutar()
 
 
 if __name__ == "__main__":
