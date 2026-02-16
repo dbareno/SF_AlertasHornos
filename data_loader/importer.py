@@ -9,4 +9,5 @@ from functions.alerta_curvaturas import AlertaCurvaturas
 from functions.tiempos_muertos import HornoBatchAnalyzer
 from functions.tiempos_muertos import HornoContinuoAnalyzer
 from functions.alerta_gasp import AuditorEsfuerzos
+from functions.alerta_pbs_sin_base import AlertaPBSSinBase
 import sys
