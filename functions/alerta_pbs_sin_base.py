@@ -4,10 +4,48 @@ import pyodbc
 from functions.alerta_whatsapp import BotWhatsapp
 from functions.sql_utilities import SqlUtilities
 
+"""
+OBJETIVO GENERAL:
+Este módulo tiene como finalidad monitorear y alertar sobre órdenes de producción que presentan 
+inconsistencias en su configuración de materiales, específicamente aquellas que requieren un 
+base según su fórmula pero no la tienen asignada en el sistema (columna 099 vacía). 
+El sistema cruza la programación de producción (Calendario) con la lista de materiales (SAP) para 
+identificar estos casos preventivamente.
+
+COMPORTAMIENTO DE LA CLASE AlertaPBSSinBase:
+
+1. __init__: 
+   - Define las queries SQL necesarias.
+   - Query SAP: Extrae la estructura completa del material (BOM), incluyendo niveles, fórmulas, 
+     tipos de vidrio (100-900), geometrías y referencias de moldes/galgas.
+   - Query Calendario: Obtiene la programación reciente de hornos para vehículos curvos.
+
+2. ejecutar():
+   - Orquesta el flujo principal.
+   - Conecta a bases de datos y valida credenciales a través de SqlUtilities.
+   - Realiza la limpieza de datos (tipos, espacios) y une (Merge) la información de Calendario 
+     con la información técnica de SAP usando el código del material (ZFER).
+   - Analiza dos escenarios críticos:
+     * Escenario 1: Piezas con cristal tipo "10" sin base asignada.
+     * Escenario 2: Piezas con cristal tipo "12" o combinaciones múltiples (2-10, 2-12) sin base asignada.
+   - Genera archivos Excel de respaldo ("alertas_composicion_calendario.xlsx" y reportes por escenario).
+   - Envía alertas automáticas vía WhatsApp al grupo de gestión.
+
+3. aplicar_filtros():
+   - Motor de segmentación de datos.
+   - Permite filtrar el dataset maestro por patrones específicos en la composición del vidrio 
+     (ej. contiene "10", contiene "12", cantidad de capas).
+   - Maneja lógica booleana (AND/OR) para combinar criterios complejos de búsqueda.
+   - Permite verificar la existencia o ausencia de Base (099) y Protector (199).
+
+4. df_to_message():
+   - Utilidad de formato que transforma las filas de los DataFrames resultantes en un bloque de 
+     texto estructurado para ser enviado como mensaje de WhatsApp.
+"""
+
 class AlertaPBSSinBase:
     def __init__(self):
         self.query_sap = """
-
             WITH A AS (
                 SELECT 
                     MATERIAL,
@@ -27,7 +65,7 @@ class AlertaPBSSinBase:
                         CONCAT(LEFT(TIPO, 1), ESPESOR) AS TIPO_CONCAT
                     FROM ODATA_ZFER_BOM
                     WHERE (TIPO = 'SL' OR TIPO = 'BORO')
-                    AND RIGHT(POSICION, 2) = '00'
+                      AND RIGHT(POSICION, 2) = '00'
                 ) AS fuente
                 PIVOT (
                     MAX(TIPO_CONCAT)
@@ -202,15 +240,15 @@ class AlertaPBSSinBase:
             LEFT JOIN VOL ON C.MATERIAL = VOL.MATERIAL
 
             WHERE A.MATERIAL IS NOT NULL
-            AND V.Vehiculo IS NOT NULL
-            AND G.Geometria = 'CURVA';
-    """
+              AND V.Vehiculo IS NOT NULL
+              AND G.Geometria = 'CURVA';
+        """
         self.query_calendario = """
-                                    SELECT Orden, Vehiculo, CodTipoPieza, ZFER, Puestodetrabajo, KeyModel, FechaRegistro
-                                    FROM [dbo].[TCAL_CALENDARIO_COLOMBIA_DIRECT] WHERE
-                                    Plancurve = 'CURVE'
-                                    ORDER BY Puestodetrabajo ASC
-                                """
+            SELECT Orden, Vehiculo, CodTipoPieza, ZFER, Puestodetrabajo, KeyModel, FechaRegistro
+            FROM [dbo].[TCAL_CALENDARIO_COLOMBIA_DIRECT] WHERE
+            Plancurve = 'CURVE'
+            ORDER BY Puestodetrabajo ASC
+        """
 
     def aplicar_filtros(self, df, 
                         formu_10=None, 
@@ -223,6 +261,18 @@ class AlertaPBSSinBase:
                         operador_cristal='AND'):
         """
         Aplica filtros condicionales al DataFrame df_alertas.
+        
+        Parámetros: None (no filtrar), True (cumple condición), False (no cumple condición)
+        - formu_10: Contiene "10" en Composicion
+        - formu_12: Contiene "12" en Composicion
+        - formu_2_10: 2+ ocurrencias de "10" en Composicion
+        - formu_2_12: 2+ ocurrencias de "12" en Composicion
+        - formu_Base: Tiene valor en columna 099
+        - formu_Prot: Tiene valor en columna 199
+        - tipo_pieza: None (no filtrar) o valor específico de CodTipoPieza (ej: 0, 2, 9)
+        - operador_cristal: 'AND' (por defecto) o 'OR' 
+            - 'AND': Aplica todos los filtros de cristal juntos (comportamiento normal)
+            - 'OR': Aplica los filtros de cristal (formu_10, formu_12, formu_2_10, formu_2_12) con OR
         """
         df_filtered = df.copy()
         
@@ -338,6 +388,8 @@ class AlertaPBSSinBase:
         # colocar dia y hora actual en string
         string_fecha = pd.Timestamp.now().strftime('%Y-%m-%d_%H-%M-%S')
 
+        # -----------------------------------------------------------------------------
+        # -----------------------------------------------------------------------------
         # Escenario 1: PBS sin base y con cristal de 10 en formula
         df_e1 = self.aplicar_filtros(df_alertas,
                                        formu_Base=False,
@@ -361,20 +413,14 @@ class AlertaPBSSinBase:
             print("No se encontraron registros para el Escenario 2.")
         else:
             df_e2.to_excel(f'PreventivoZFER/ALERTA PBS 12 o 2-10 o 12-10 sin base calendario_[{string_fecha}].xlsx', index=False)
+        
+        # Exportacion adicional solicitada, misma logica que escenario 2
+        df_e2.to_excel('Seguimiento PBS 10 sin 099 calendario.xlsx', index=False)
+        
+        # -----------------------------------------------------------------------------
+        # -----------------------------------------------------------------------------
 
-        # Escenario 3: ALERTA PBS 2-10 o 12-10 sin base
-        df_e3 = self.aplicar_filtros(df_alertas,
-                                       formu_Base=False,
-                                       formu_2_10=True,
-                                       formu_2_12=True, 
-                                       tipo_pieza=0,
-                                       operador_cristal='OR')
-        if len(df_e3) == 0:
-            print("No se encontraron registros para el Escenario 3.")
-        else:
-            df_e3.to_excel(f'PreventivoZFER/ALERTA PBS 2-10 o 12-10 sin base calendario_[{string_fecha}].xlsx', index=False)
-
-        # --- Enviar mensajes por WhatsApp ---
+        # --- Enviar mensajes por WhatsApp para cada escenario ---
         bot = BotWhatsapp(grupo="Gestión Hornos")
 
         # Mensaje Escenario 1
@@ -384,10 +430,6 @@ class AlertaPBSSinBase:
         # Mensaje Escenario 2
         msg2 = self.df_to_message(df_e2, "Escenario 2 - PBS sin base y con cristal de 12, 2-10 o 2-12 en fórmula")
         bot.enviar_mensaje(msg2)
-
-        # Mensaje Escenario 3
-        msg3 = self.df_to_message(df_e3, "Escenario 3 - ALERTA PBS 2-10 o 12-10 sin base")
-        bot.enviar_mensaje(msg3)
 
 if __name__ == "__main__":
     alerta = AlertaPBSSinBase()
