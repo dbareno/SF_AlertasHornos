@@ -235,6 +235,9 @@ def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
         auditor_recetas = RecetasSetpoint()
         auditor_recetas.ejecutar('h2') #posteriormente se deberia incluir en la clase o en este apartado un ciclo para ejecución de todos los hornos
 
+    elif opcion == "AUDIT_ESTAND_ENFRI":
+        auditor_enfriamiento = AuditorEnfriamiento()
+        auditor_enfriamiento.ejecutar('h2')
 
 if __name__ == "__main__":
     import sys
