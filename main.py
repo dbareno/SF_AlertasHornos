@@ -231,6 +231,10 @@ def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
         alerta_sin_base = AlertaPBSSinBase()
         alerta_sin_base.ejecutar()
 
+    elif opcion == "AUDIT_RECETAS":
+        auditor_recetas = RecetasSetpoint()
+        auditor_recetas.ejecutar('h2') #posteriormente se deberia incluir en la clase o en este apartado un ciclo para ejecución de todos los hornos
+
 
 if __name__ == "__main__":
     import sys

@@ -10,4 +10,5 @@ from functions.tiempos_muertos import HornoBatchAnalyzer
 from functions.tiempos_muertos import HornoContinuoAnalyzer
 from functions.alerta_gasp import AuditorEsfuerzos
 from functions.alerta_pbs_sin_base import AlertaPBSSinBase
+from functions.auditor_recetas_setpoint import RecetasSetpoint
 import sys
