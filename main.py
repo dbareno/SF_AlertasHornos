@@ -239,6 +239,10 @@ def main(opcion, modo_test=False, tipo_alerta="medicion_insuficiente"):
         auditor_enfriamiento = AuditorEnfriamiento()
         auditor_enfriamiento.ejecutar('h2')
 
+    elif opcion == "AUDITOR_CARGUES_SAP":
+        auditor_cargues = AuditorCarguesSAP()
+        auditor_cargues.ejecutar()
+
 if __name__ == "__main__":
     import sys
 
