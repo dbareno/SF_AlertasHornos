@@ -13,6 +13,9 @@ from io import BytesIO
 from datetime import datetime
 import numpy as np
 from functions.mongo_connector import MongoConnector
+from functions.log_manager import LogManager
+
+log_manager = LogManager()
 
 
 class AlertaCurvaturas:
@@ -98,7 +101,7 @@ class AlertaCurvaturas:
         
         remitente = "pcplanta@agpglass.com"
         password = "AGPglass2021"
-        destinatario = ['dbareno@agpglass.com'
+        destinatario = ['dbareno@agpglass.com',
                         'jcmartinez@agpglass.com', 'lcantillo@agpglass.com',
                          'iguerra@agpglass.com', 'jubojaca@agpglass.com', 
                          'ltovar@agpglass.com', 'mcastiblanco@agpglass.com',
@@ -107,15 +110,19 @@ class AlertaCurvaturas:
 #edwin riaño y wilson rubio
         email = EmailMessage()
         email["From"] = remitente
+        email["To"] = ", ".join(destinatario)
         email["Subject"] = f"Alertas Curvatura SALH - BCurvado"
         email.add_alternative(mensaje, subtype='html')
         
-        smtp = smtplib.SMTP("smtp-mail.outlook.com", port=587)
-        smtp.starttls()
-        smtp.login(remitente, password)
-        smtp.sendmail(remitente, destinatario, email.as_string())
-        smtp.quit()
-        print("Reporte Enviado con éxito..")
+        try:
+            smtp = smtplib.SMTP("smtp-mail.outlook.com", port=587)
+            smtp.starttls()
+            smtp.login(remitente, password)
+            smtp.sendmail(remitente, destinatario, email.as_string())
+            smtp.quit()
+            print("Reporte Enviado con éxito..")
+        except Exception as e:
+            print(f"Error enviando correo: {e}")
 
     def df_a_texto_personalizado(self, df, lbl_msj, etiqueta='Pieza'):
         
@@ -244,6 +251,7 @@ class AlertaCurvaturas:
                 pass
 
 
+    @log_manager.log_errors(sector='Alerta Curvaturas')
     def ejecutar(self):
         print("[INFO] Ejecutando Alerta de Curvaturas SALH")
         print("[INFO] Obteniendo datos")
@@ -264,8 +272,8 @@ class AlertaCurvaturas:
             )
             df_fuera_estandar = df_fuera_estandar.fillna('')  #reemplaza NaN por string vacío
             print("[INFO] Generando alerta en MongoDB y SQL")
-            self.generar_alerta_agrupada_mongo(df_fuera_estandar)
-
+            #self.generar_alerta_agrupada_mongo(df_fuera_estandar)
+            print("[INFO] Enviando reporte por correo y whatsapp")
             self.enviar_reporte(df_fuera_estandar, alerta_encontrada)
 
             df_str = self.df_a_texto_personalizado(df_fuera_estandar, lbl_msj='SALH')
@@ -275,7 +283,7 @@ class AlertaCurvaturas:
         if not alerta_encontrada:
             print("[INFO] No se encontraron alertas")
             df = pd.DataFrame()
-            #self.enviar_reporte(df, alerta_encontrada)
+            self.enviar_reporte(df, alerta_encontrada)
 
         # # Reemplazar valores > 10 con NaN
         # df[curv_columns] = df[curv_columns].where(df[curv_columns] <= 8, np.nan)
