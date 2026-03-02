@@ -106,8 +106,7 @@ class AlertaCurvaturas:
                          'iguerra@agpglass.com', 'jubojaca@agpglass.com', 
                          'ltovar@agpglass.com', 'mcastiblanco@agpglass.com',
                            'ebejarano@agpglass.com', 'eriano@agpglass.com',
-                           'wrubio@agpglass.com']
-#edwin riaño y wilson rubio
+                           'wrubio@agpglass.com', "jtellez@agpglass.com", "bcastro@agpglass.com"]
         email = EmailMessage()
         email["From"] = remitente
         email["To"] = ", ".join(destinatario)
@@ -280,10 +279,10 @@ class AlertaCurvaturas:
             bot = BotWhatsapp(grupo="Gestión Hornos")
             bot.enviar_mensaje(df_str)
 
-        if not alerta_encontrada:
+        """if not alerta_encontrada:
             print("[INFO] No se encontraron alertas")
             df = pd.DataFrame()
-            self.enviar_reporte(df, alerta_encontrada)
+            self.enviar_reporte(df, alerta_encontrada)"""
 
         # # Reemplazar valores > 10 con NaN
         # df[curv_columns] = df[curv_columns].where(df[curv_columns] <= 8, np.nan)
