@@ -94,9 +94,12 @@ class StalledPiecesService:
         FROM [dbo].[TCAL_CALENDARIO_COLOMBIA_DIRECT] 
         WHERE
             Plancurve = 'CURVE'
-            AND HorasQuietas >= 10
             AND Puestodetrabajo = '05EMPAL' 
-            AND ColorTOC IN ('Rojo', 'Negro', 'Amarillo')
+            AND (
+                (ColorTOC IN ('Rojo', 'Negro') AND HorasQuietas >= 10)
+                OR 
+                (ColorTOC = 'Amarillo' AND HorasQuietas >= 60)
+            )
         ORDER BY HorasQuietas DESC
         """
 
@@ -198,7 +201,7 @@ class StalledPiecesService:
 
             if not df_furnaces.empty or not df_empalme.empty:
                 try:
-                    bot = BotWhatsapp(grupo="Pruebas Whats auto") #Alertas Hornos #Pruebas Whats auto
+                    bot = BotWhatsapp(grupo="Alertas Hornos") #Alertas Hornos #Pruebas Whats auto
                     bot.enviar_mensaje(mensaje)
                 except Exception as wha_e:
                     print(f"⚠️ No se pudo enviar mensaje por WhatsApp: {wha_e}")
