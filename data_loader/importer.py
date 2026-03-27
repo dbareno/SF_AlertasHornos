@@ -3,6 +3,7 @@ from functions.auditor_estandar_enfriamientos import AuditorEnfriamiento
 from functions.actualizador_alertas_activas import ActualizadorAlertas
 from functions.alerta_temperatura_curv import AuditorTemperaturaCurvado
 from functions.alerta_negativos_gasp import AuditorValoresEsfuerzos
+from functions.alerta_piezas_quietas import StalledPiecesService
 from functions.alerta_no_cargues_auto import AuditorCarguesSAP
 from functions.auditor_recetas_setpoint import RecetasSetpoint
 from functions.alerta_perdida_datos import AuditorPerdidaDatos
