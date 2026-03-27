@@ -201,7 +201,7 @@ class StalledPiecesService:
 
             if not df_furnaces.empty or not df_empalme.empty:
                 try:
-                    bot = BotWhatsapp(grupo="Alertas Hornos") #Alertas Hornos #Pruebas Whats auto
+                    bot = BotWhatsapp(grupo="Gestión Hornos") #Alertas Hornos #Gestion Hornos #Pruebas Whats auto
                     bot.enviar_mensaje(mensaje)
                 except Exception as wha_e:
                     print(f"⚠️ No se pudo enviar mensaje por WhatsApp: {wha_e}")
